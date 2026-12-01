@@ -3,7 +3,7 @@
 // • DETAIL_RECT con asentamiento sobreamortiguado (sin rebote), ondas contrapuestas, interacción unidireccional y barrera SDF estricta
 // • Agujero negro gravitacional en HERO_TEXT (masa progresiva, disco de acreción, absorción del fondo/textos y explosión restauradora)
 import * as THREE from 'three';
-import { GRID_CELL_SIZE, GRID_FS, BH_GLOW_FS, BH_CORE_FS, QUAD_VS } from './shaders.js';
+import { GRID_CELL_SIZE, GRID_FS, BLOOM_FS, BH_GLOW_FS, BH_CORE_FS, QUAD_VS } from './shaders.js';
 export { GRID_CELL_SIZE };
 
 /* ======================= AJUSTES FÍSICOS CENTRALIZADOS ======================= */
@@ -545,26 +545,44 @@ export class ParticleSystem {
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 3;
 
-    // dos capas independientes para el horizonte de eventos: (1) brillo puramente aditivo y (2) núcleo negro #000000 encima
+    // pase de bloom selectivo de fósforo (1/4 resolución, AdditiveBlending = lighter, renderOrder = 4)
+    const fxQuad = new THREE.PlaneGeometry(2, 2);
+    this.bloomMat = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VS, fragmentShader: BLOOM_FS, transparent: true,
+      blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false,
+      uniforms: {
+        tBloom: { value: null }, uBloomSize: { value: new THREE.Vector2(1, 1) },
+        uRes: this.material.uniforms.uRes, uCell: { value: C.cellSize },
+        uDpr: this.material.uniforms.uDpr, uStrength: { value: 0.28 },
+      },
+    });
+    this.bloomMesh = new THREE.Mesh(fxQuad, this.bloomMat);
+    this.bloomMesh.frustumCulled = false; this.bloomMesh.renderOrder = 4;
+    this.mesh.add(this.bloomMesh);
+
+    // dos capas independientes para el horizonte de eventos (siempre DESPUÉS del bloom: renderOrder 5 y 6)
     this.bhU = {
       uBhPos: { value: new THREE.Vector2() }, uBhR: { value: 0 },
       uBhGlow: { value: 0 }, uBhTime: { value: 0 }, uDpr: { value: 1 },
     };
-    const bhQuad = new THREE.PlaneGeometry(2, 2);
-    this.bhGlowMesh = new THREE.Mesh(bhQuad, new THREE.ShaderMaterial({
+    this.bhGlowMesh = new THREE.Mesh(fxQuad, new THREE.ShaderMaterial({
       vertexShader: QUAD_VS, fragmentShader: BH_GLOW_FS, transparent: true,
       blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false,
       uniforms: this.bhU,
     }));
-    this.bhGlowMesh.frustumCulled = false; this.bhGlowMesh.renderOrder = 4; this.bhGlowMesh.visible = false;
-    this.bhCoreMesh = new THREE.Mesh(bhQuad, new THREE.ShaderMaterial({
+    this.bhGlowMesh.frustumCulled = false; this.bhGlowMesh.renderOrder = 5; this.bhGlowMesh.visible = false;
+    this.bhCoreMesh = new THREE.Mesh(fxQuad, new THREE.ShaderMaterial({
       vertexShader: QUAD_VS, fragmentShader: BH_CORE_FS, transparent: true,
       blending: THREE.NormalBlending, depthTest: false, depthWrite: false,
       uniforms: { uBhPos: this.bhU.uBhPos, uBhR: this.bhU.uBhR, uDpr: this.bhU.uDpr },
     }));
-    this.bhCoreMesh.frustumCulled = false; this.bhCoreMesh.renderOrder = 5; this.bhCoreMesh.visible = false;
+    this.bhCoreMesh.frustumCulled = false; this.bhCoreMesh.renderOrder = 6; this.bhCoreMesh.visible = false;
     this.mesh.add(this.bhGlowMesh);
     this.mesh.add(this.bhCoreMesh);
+
+    // linterna óptica suave en HERO_TEXT (sin deformación) y telemetría ambiental de la llama en Sección 3
+    this.heroLitX = 0; this.heroLitY = 0; this.heroLitAmt = 0;
+    this.candleGlowX = 0; this.candleAgitSm = 0;
 
     this.setProjects(N);
     this.ropeO = new Float32Array(ROPE_N); this.ropeV = new Float32Array(ROPE_N); this.ropeE = new Float32Array(ROPE_N);
@@ -611,6 +629,17 @@ export class ParticleSystem {
     const u = this.material.uniforms;
     u.tGrid.value = this.gridTex; u.uGrid.value.set(this.gw, this.gh); u.uRes.value.set(W, H); u.uDpr.value = dpr;
     this.bhU.uDpr.value = dpr;
+    // textura auxiliar a 1/4 de resolución para bloom selectivo de fósforo (cero shadowBlur)
+    const bw = Math.max(1, Math.ceil(this.gw / 2)), bh = Math.max(1, Math.ceil(this.gh / 2));
+    this.bw = bw; this.bhG = bh;
+    this.bR = new Float32Array(bw * bh); this.bG = new Float32Array(bw * bh); this.bB = new Float32Array(bw * bh);
+    this.bloomBytes = new Uint8Array(bw * bh * 4);
+    if (this.bloomTex) this.bloomTex.dispose();
+    this.bloomTex = new THREE.DataTexture(this.bloomBytes, bw, bh, THREE.RGBAFormat, THREE.UnsignedByteType);
+    this.bloomTex.minFilter = this.bloomTex.magFilter = THREE.LinearFilter;
+    this.bloomTex.generateMipmaps = false; this.bloomTex.needsUpdate = true;
+    this.bloomMat.uniforms.tBloom.value = this.bloomTex;
+    this.bloomMat.uniforms.uBloomSize.value.set(bw, bh);
     this.hgw = Math.ceil(W / HC) + 3; this.hgh = Math.ceil(H / HC) + 3;
     this.hStart = new Int32Array(this.hgw * this.hgh + 1);
     this.S.ropeH = H * 0.46;
@@ -817,7 +846,13 @@ export class ParticleSystem {
   }
 
   getBlackHoleState() {
-    return { active: this.bh.active, releasing: this.bh.releasing, ratio: this.bh.ratioSm, relTime: this.bh.relTime, x: this.bh.x, y: this.bh.y };
+    return { active: this.bh.active, releasing: this.bh.releasing, ratio: this.bh.ratioSm, time: this.bh.time, relTime: this.bh.relTime, x: this.bh.x, y: this.bh.y };
+  }
+
+  /** Telemetría suavizada de la llama de vela (posición horizontal media y energía de agitación) para iluminación ambiental. */
+  getCandleTelemetry() {
+    const flameBaseY = this.S.lineY - this.S.L;
+    return { x: this.candleGlowX, y: flameBaseY + this.S.L * 0.68, agit: this.candleAgitSm };
   }
 
   buildTextField(text, fontFamily) {
@@ -967,6 +1002,12 @@ export class ParticleSystem {
       // punta superior libre pero contenida (sigue con suavidad al nodo inferior)
       o[n - 1] = o[n - 2] * 0.96; v[n - 1] = v[n - 2] * 0.9;
     }
+    // promedia desplazamiento y agitación del tercio inferior-medio para acoplar el resplandor ambiental de Sección 3
+    let sx = 0, sa = 0, cnt = 0;
+    for (let k = 8; k <= 48 && k < n; k++) { sx += o[k]; if (e[k] > sa) sa = e[k]; cnt++; }
+    const avgX = cnt > 0 ? sx / cnt : 0;
+    this.candleGlowX += (avgX - this.candleGlowX) * (1 - Math.exp(-7 * dt));
+    this.candleAgitSm += (sa - this.candleAgitSm) * (1 - Math.exp(-6 * dt));
   }
 
   _area() {
@@ -1494,6 +1535,14 @@ export class ParticleSystem {
     }
     const heroTargetSm = (S.mode === 0 && (!this.bh.releasing || this.bh.relTime > 0.32)) ? 1 : 0;
     this.heroModeSm += (heroTargetSm - this.heroModeSm) * (1 - Math.exp(-7 * dt));
+    // linterna de contraste en HERO_TEXT en reposo (suavizada, sin deformar ni mover ALYSAURIO)
+    const litTarget = (S.mode === 0 && !this.bh.active && !this.bh.releasing && cur.valid) ? 1 : 0;
+    this.heroLitAmt += (litTarget - this.heroLitAmt) * (1 - Math.exp(-6.5 * dt));
+    if (cur.valid) {
+      const kl = 1 - Math.exp(-10 * dt);
+      this.heroLitX += (cur.x - this.heroLitX) * kl;
+      this.heroLitY += (cur.y - this.heroLitY) * kl;
+    }
     if (this.bh.releasing) this._updateBlackHole(dt, cur);
     else {
       this.bhU.uBhR.value = 0;
@@ -2161,6 +2210,11 @@ export class ParticleSystem {
     const heroSm = this.heroModeSm;
     const bhFireMul = this.bh.active ? 0.30 : (this.bh.releasing ? (0.30 + 1.05 * Math.min(1, this.bh.relTime / 0.85)) : (aboutSplat ? 0.44 : 1.35));
     const spTime = t * 3.1;
+    const litAmt = heroSm > 0.005 ? this.heroLitAmt * heroSm : 0;
+    const litX = this.heroLitX, litY = this.heroLitY, litR2 = 175 * 175, invLitR2 = 1 / litR2;
+    const bw = this.bw, bhG = this.bhG, bR = this.bR, bG = this.bG, bB = this.bB;
+    bR.fill(0); bG.fill(0); bB.fill(0);
+    const ringLift = S.ringActive && !S.isDetail ? 1 : 0;
 
     for (let gi = 0; gi < size; gi++) {
       const m = Dm[gi], o = gi * 4;
@@ -2171,8 +2225,10 @@ export class ParticleSystem {
       const hs = ihash(gi, flick);
       const amp = 0.2 + 0.6 * (1 - Math.min(1, L));
       L *= 1 - amp * (1 - hs) * 0.6;
+      const gxCell = gi % gw, gyCell = (gi / gw) | 0;
+      const cellWx = (gxCell + 0.5) * cs - hW, cellWy = hH - (gyCell + 0.5) * cs;
       if (boxOn) {
-        const wx = ((gi % gw) + 0.5) * cs - hW - S.bx, wy = hH - (((gi / gw) | 0) + 0.5) * cs - S.by;
+        const wx = cellWx - S.bx, wy = cellWy - S.by;
         const qx = Math.abs(wx) - S.bhw + S.bcr, qy = Math.abs(wy) - S.bhh + S.bcr;
         const mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0;
         const sd0 = Math.sqrt(mx * mx + my * my) + Math.min(Math.max(qx, qy), 0) - S.bcr;
@@ -2186,8 +2242,7 @@ export class ParticleSystem {
       let flash = 0;
       if (ch > 0.005) {
         // mutación frenética de glifos hacia x # % @ + calentamiento incandescente pulsante irregular
-        const wx = ((gi % gw) + 0.5) * cs - hW, wy = hH - (((gi / gw) | 0) + 0.5) * cs;
-        const ang = Math.atan2(wy, wx);
+        const ang = Math.atan2(cellWy, cellWx);
         const p1 = Math.sin(ang * 3.0 + t * 9.5) * Math.sin(ang * 5.0 - t * 13.2);
         const p2 = Math.cos(ang * 7.0 - t * 17.4 + hs * 2.4);
         const hot = Math.max(0, 0.5 + 0.5 * (p1 * 0.6 + p2 * 0.4));
@@ -2196,11 +2251,20 @@ export class ParticleSystem {
       }
       if (aboutSplat) {
         // preserva el bulbo denso en la base y afina orgánicamente solo la punta superior hacia . : ;
-        const wy = hH - (((gi / gw) | 0) + 0.5) * cs;
-        const uG = (wy - flameBaseY) / flameH;
+        const uG = (cellWy - flameBaseY) / flameH;
         if (uG > 0.78) {
           let ft = (1.0 - uG) / 0.22; ft = ft < 0 ? 0 : ft > 1 ? 1 : ft;
           L *= 0.18 + 0.82 * ft * ft * (3 - 2 * ft);
+        }
+      }
+      // linterna óptica suave en HERO_TEXT (realce de contraste sin deformación)
+      let lit = 0;
+      if (litAmt > 0.005) {
+        const ldx = cellWx - litX, ldy = cellWy - litY, ld2 = ldx * ldx + ldy * ldy;
+        if (ld2 < litR2) {
+          const lu = 1 - ld2 * invLitR2;
+          lit = lu * lu * litAmt;
+          L *= 1 + 0.14 * lit;
         }
       }
       L *= 1 + 0.5 * E;
@@ -2213,28 +2277,33 @@ export class ParticleSystem {
       let gg = Dg[gi] * inv + (1 - Dg[gi] * inv) * white;
       let bb = Db[gi] * inv + (1 - Db[gi] * inv) * white;
       if (heroSm > 0.005) {
-        // núcleo denso (# % @) blanco limpio + micro-chispas pseudoaleatorias asincrónicas por celda en bordes/zonas medias
+        // núcleo denso (# % @) elevado a blanco limpio #FFFFFF + micro-chispas irregulares realzadas por la linterna
         let gt = (gl - 4.7) / 2.2; gt = gt < 0 ? 0 : gt > 1 ? 1 : gt; gt = gt * gt * (3 - 2 * gt);
-        const coreLift = gt * 0.44 * heroSm;
-        rr += (0.949 - rr) * coreLift;
-        gg += (0.957 - gg) * coreLift;
-        bb += (0.973 - bb) * coreLift;
+        const coreLift = gt * (0.56 + 0.22 * lit) * heroSm;
+        rr += (1.0 - rr) * coreLift;
+        gg += (1.0 - gg) * coreLift;
+        bb += (1.0 - bb) * coreLift;
         if (gt < 0.88) {
           const phCell = spTime + ihash(gi, 137) * 8.0;
           const tk = phCell | 0, fr = phCell - tk;
           const v0 = ihash(gi, tk * 19 + 7), v1 = ihash(gi, (tk + 1) * 19 + 7);
           const sv = v0 + (v1 - v0) * (fr * fr * (3 - 2 * fr));
-          if (sv > 0.72) {
+          const spTh = 0.72 - 0.12 * lit;
+          if (sv > spTh) {
             const pk = HERO_PAL[(ihash(gi, tk * 31 + 3) * 4) | 0];
-            const sm = ((sv - 0.72) / 0.28) * (1 - gt * 0.82) * 0.72 * heroSm;
+            const sm = Math.min(0.95, ((sv - spTh) / (1 - spTh)) * (1 - gt * 0.80) * (0.72 + 0.28 * lit) * heroSm);
             rr += (pk[0] - rr) * sm; gg += (pk[1] - gg) * sm; bb += (pk[2] - bb) * sm;
           }
+        }
+        if (lit > 0.005) {
+          const lb = lit * 0.25;
+          rr += (1.0 - rr) * lb; gg += (1.0 - gg) * lb; bb += (1.0 - bb) * lb;
         }
       } else if (aboutSplat) {
         // micro-centelleo caótico cálido/frío por celda en la envoltura de la llama (núcleo # % @ más blanco incandescente)
         let gt = (gl - 5.4) / 2.4; gt = gt < 0 ? 0 : gt > 1 ? 1 : gt; gt = gt * gt * (3 - 2 * gt);
-        const coreW = gt * (0.34 - Math.min(0.24, E * 0.45));
-        rr += (0.961 - rr) * coreW; gg += (0.969 - gg) * coreW; bb += (0.980 - bb) * coreW;
+        const coreW = gt * (0.42 - Math.min(0.24, E * 0.45));
+        rr += (1.0 - rr) * coreW; gg += (1.0 - gg) * coreW; bb += (1.0 - bb) * coreW;
         if (gt < 0.82) {
           const phC = t * 4.4 + ihash(gi, 211) * 9.0;
           const tk = phC | 0, fr = phC - tk;
@@ -2245,10 +2314,39 @@ export class ParticleSystem {
             rr += (pick[0] - rr) * sm; gg += (pick[1] - gg) * sm; bb += (pick[2] - bb) * sm;
           }
         }
+      } else if (ringLift && gl > 5.2) {
+        // realce sutil de vitalidad/luminancia en núcleos densos (# % @) del aro y arito sin alterar tonos ADN
+        const rk = ((gl - 5.2) / 3.8) * 0.13;
+        rr = Math.min(1, rr * (1 + rk) + rk * 0.28);
+        gg = Math.min(1, gg * (1 + rk) + rk * 0.28);
+        bb = Math.min(1, bb * (1 + rk) + rk * 0.28);
       }
+
+      // estampado selectivo en el búfer de bloom (1/4 res) solo para glifos densos (# % @), crestas energéticas y linterna
+      if (gl >= 5.5 || E > 0.30 || flash > 0.08 || lit > 0.12) {
+        const denseW = gl >= 5.5 ? ((gl - 5.2) / 3.8) : 0;
+        const bwW = Math.min(1.35, (denseW * 0.42 + E * 0.52 + flash * 0.65 + lit * 0.48)) * al * 0.34;
+        if (bwW > 0.01) {
+          const bi = (gyCell >> 1) * bw + (gxCell >> 1);
+          bR[bi] += rr * bwW; bG[bi] += gg * bwW; bB[bi] += bb * bwW;
+        }
+      }
+
       out[o] = rr; out[o + 1] = gg; out[o + 2] = bb;
       out[o + 3] = Math.floor(gl) + al * 0.99;
     }
+
+    // vuelca el búfer de bloom 1/4 res a RGBA8 para el desenfoque gaussiano aditivo en GPU
+    const bOut = this.bloomBytes, bLen = bw * bhG;
+    for (let bi = 0; bi < bLen; bi++) {
+      const bo = bi * 4;
+      const r8 = bR[bi] * 255, g8 = bG[bi] * 255, b8 = bB[bi] * 255;
+      bOut[bo] = r8 > 255 ? 255 : r8 | 0;
+      bOut[bo + 1] = g8 > 255 ? 255 : g8 | 0;
+      bOut[bo + 2] = b8 > 255 ? 255 : b8 | 0;
+      bOut[bo + 3] = 255;
+    }
+    this.bloomTex.needsUpdate = true;
     this.gridTex.needsUpdate = true;
   }
 }

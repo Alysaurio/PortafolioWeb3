@@ -7,7 +7,7 @@ import { VideoManager } from './videoManager.js';
 
 /* ===================== CONFIGURACIÓN EDITABLE ===================== */
 const CONTACT_EMAIL = '[correo-pendiente@ejemplo.com]';
-const BASE_BG = [0x12 / 255, 0x13 / 255, 0x15 / 255];
+const BASE_BG = [0x0A / 255, 0x0B / 255, 0x0E / 255];
 const CLIP_LEN = 3.5, CROSSFADE = 0.8;       // clips del hero
 const HERO_EXIT = 0.18, HERO_ENTER = 0.12;   // umbral de scroll (fracción de viewport)
 const RING_MID = 0.88;                       // punto medio / zona de reposo de Sección 2 (arma la compresión al subir)
@@ -84,6 +84,8 @@ function start(projects, canvas, gl2, FONT) {
       uMix: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uCell: { value: GRID_CELL_SIZE }, uDpr: { value: dpr }, uTime: { value: 0 },
       uBgAmt: { value: 1 }, uBgLive: { value: 1 }, uBase: { value: new THREE.Vector3(...BASE_BG) },
       uTint: { value: new THREE.Vector3(...BASE_BG) }, uTintAmt: { value: 0 }, uVAspect: { value: 16 / 9 },
+      uCandlePos: { value: new THREE.Vector2() }, uCandleRad: { value: 480 },
+      uCandleAmt: { value: 0 }, uCandleCol: { value: new THREE.Vector3(1.0, 0.64, 0.26) },
     },
   });
   const bgMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMat);
@@ -145,7 +147,21 @@ function start(projects, canvas, gl2, FONT) {
   const detailEl = $('#detail'), detailHint = $('#detail-hint');
   const previewEl = $('#preview-title'), ptTitle = previewEl.querySelector('.pt-title'), ptConcept = previewEl.querySelector('.pt-concept');
   const heroSub = $('#hero-sub'), scrollHint = $('#scroll-hint');
+  const hudTr = $('#hud-tr'), hudBl = $('#hud-bl');
+  const railBtns = Array.from(document.querySelectorAll('#section-rail .rail-item'));
   let scrollHintLabel = 'SCROLL ↓', scrollHintFade = 1;
+  let hudSectionIdx = -1, hudHintText = '[ MANTÉN CLIC ]', candleAmbAmt = 0;
+  // pistas contextuales autodestructivas durante la sesión
+  const discoveredHints = { heroBh: false, ringPreview: false, detailOpen: false, candleStir: false };
+
+  railBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (bhMode !== 'idle' || state === STATE.DETAIL_RECT) return;
+      const sec = Number(btn.dataset.sec) || 0;
+      const targetY = sec === 0 ? 0 : (sec === 1 ? H : H * 2);
+      window.scrollTo({ top: targetY, behavior: 'smooth' });
+    });
+  });
 
   const isScrollLocked = () => state === STATE.DETAIL_RECT || bhMode !== 'idle' || performance.now() < scrollLockUntil;
 
@@ -442,6 +458,7 @@ function start(projects, canvas, gl2, FONT) {
     addLink(p.playUrl, (p.playLabel && p.playLabel.trim()) || 'JUGAR');
     addLink(p.repoUrl, (p.repoLabel && p.repoLabel.trim()) || 'REPOSITORIO GITHUB');
     detailWanted = true; previewWanted = true;
+    discoveredHints.detailOpen = true;
     cursorWasInsideRect = false;
     setState(STATE.DETAIL_RECT);
     ps.distributeRect(boxGeom(), DETAIL_OFF, DETAIL_RB);
@@ -456,6 +473,7 @@ function start(projects, canvas, gl2, FONT) {
   }
 
   window.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('#section-rail')) return;
     if (state === STATE.DETAIL_RECT) {
       if (e.target.closest && e.target.closest('#d-repo-wrap a')) return;
       if (!cursorInsideBox()) closeDetail();
@@ -527,6 +545,7 @@ function start(projects, canvas, gl2, FONT) {
       previewTheta = previewThetaTarget = proj;
     }
     previewWanted = true; junction.idx = -1;
+    discoveredHints.ringPreview = true;
     hoveredSegmentId = id; dwellProgress = 1.0;
     setState(STATE.RING_PREVIEW);
   }
@@ -798,6 +817,33 @@ function start(projects, canvas, gl2, FONT) {
     bu.uTint.value.set(tintCol[0], tintCol[1], tintCol[2]);
     bu.uTintAmt.value = tintAmt * TINT_MAX;
 
+    // --- iluminación ambiental viva de la llama detrás de «Sobre mí» / «Contacto» (Sección 3) ---
+    const candleTel = ps.getCandleTelemetry();
+    const candleTarget = state === STATE.ABOUT_DIVIDER ? 1 : 0;
+    candleAmbAmt += (candleTarget - candleAmbAmt) * expK(3.5, dt);
+    if (state === STATE.ABOUT_DIVIDER && candleTel.agit > 0.16) discoveredHints.candleStir = true;
+    if (candleAmbAmt > 0.002) {
+      const flk = Math.sin(t * 5.7) * 0.50 + Math.sin(t * 11.3 + 1.4) * 0.30 + Math.sin(t * 17.9 + 3.1) * 0.20;
+      const ag = candleTel.agit;
+      const cRad = (455 + 48 * ag + 16 * flk) * Math.min(1.15, Math.max(0.82, Math.min(W, H) / 860));
+      const cAmt = candleAmbAmt * (0.088 + 0.038 * ag + 0.011 * flk);
+      // ámbar cálido tenue en reposo ↔ breves matices coral / cian suave al agitar la llama
+      const sw = 0.5 + 0.5 * Math.sin(t * 3.4);
+      let cr = 1.00, cg = 0.64, cb = 0.26;
+      if (ag > 0.04) {
+        const coolM = ag * sw * 0.45, corM = ag * (1 - sw) * 0.42;
+        cr = cr + (0.36 - cr) * coolM + (1.00 - cr) * corM;
+        cg = cg + (0.78 - cg) * coolM + (0.42 - cg) * corM;
+        cb = cb + (1.00 - cb) * coolM + (0.38 - cb) * corM;
+      }
+      bu.uCandlePos.value.set(W * 0.5 + candleTel.x, H * 0.5 + candleTel.y);
+      bu.uCandleRad.value = cRad;
+      bu.uCandleAmt.value = Math.max(0, cAmt);
+      bu.uCandleCol.value.set(cr, cg, cb);
+    } else {
+      bu.uCandleAmt.value = 0;
+    }
+
     // --- caja de vídeo + escáner ASCII graduado ---
     if (boxOn) {
       boxMesh.visible = true;
@@ -836,6 +882,27 @@ function start(projects, canvas, gl2, FONT) {
     }
     const detailHintHide = 1 - smooth(0.0, 0.35, detailP);
     scrollHint.style.opacity = String((state === STATE.HERO_TEXT ? heroDomMul : 1) * detailHintHide * scrollHintFade);
+
+    // --- micro-HUD perimetral, riel lateral (01 · 02 · 03) y pistas contextuales autodestructivas ---
+    if (bhMode === 'active' && bhs.time > 0.25) discoveredHints.heroBh = true;
+    const secIdx = state === STATE.HERO_TEXT ? 0 : (state === STATE.ABOUT_DIVIDER ? 2 : 1);
+    if (secIdx !== hudSectionIdx) {
+      hudSectionIdx = secIdx;
+      if (hudTr) hudTr.textContent = secIdx === 0 ? '01 / 03 · INICIO' : (secIdx === 1 ? '02 / 03 · PROYECTOS' : '03 / 03 · PERFIL');
+      railBtns.forEach((b, idx) => b.classList.toggle('active', idx === secIdx));
+    }
+    if (hudBl) {
+      let nextHint = '';
+      if (state === STATE.HERO_TEXT && !discoveredHints.heroBh) nextHint = '[ MANTÉN CLIC ]';
+      else if ((state === STATE.RING_IDLE || state === STATE.RING_JUNCTION) && !discoveredHints.ringPreview) nextHint = '[ DESLIZA · POSA EN UN SEGMENTO ]';
+      else if (state === STATE.RING_PREVIEW && !discoveredHints.detailOpen) nextHint = '[ CLIC EN EL VÍDEO PARA DETALLE ]';
+      else if (state === STATE.ABOUT_DIVIDER && !discoveredHints.candleStir) nextHint = '[ DESLIZA SOBRE LA LLAMA ]';
+      if (nextHint !== hudHintText) {
+        hudHintText = nextHint;
+        if (nextHint) { hudBl.textContent = nextHint; hudBl.classList.remove('is-hidden'); }
+        else hudBl.classList.add('is-hidden');
+      }
+    }
     if (previewId >= 0) {
       const es = entryScale[previewId];
       // si la compresión estrecha la cavidad interior (p > 0.30), atenúa y reduce el texto para evitar cualquier cruce

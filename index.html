@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ALYSAURIO — Portafolio</title>
   <meta name="description" content="Portafolio interactivo de Alysaurio: desarrollador de videojuegos, artista conceptual y pixel art.">
-  <meta name="theme-color" content="#121315">
+  <meta name="theme-color" content="#0A0B0E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <script type="importmap">
     { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
@@ -56,6 +56,20 @@
 
   <p id="hero-sub">Desarrollador en desarrollo: convierto bocetos, píxeles y C# en pequeños mundos jugables.</p>
   <div id="scroll-hint">SCROLL ↓</div>
+
+  <div id="vignette" aria-hidden="true"></div>
+
+  <div id="hud" aria-hidden="true">
+    <div id="hud-tl"><span class="hud-dot"></span>ALYSAURIO // PORTAFOLIO</div>
+    <div id="hud-tr">01 / 03 · INICIO</div>
+    <div id="hud-bl">[ MANTÉN CLIC ]</div>
+  </div>
+
+  <nav id="section-rail" aria-label="Navegación de secciones">
+    <button type="button" class="rail-item active" data-sec="0" aria-label="Ir a Inicio"><span>01</span><i class="rail-bar"></i></button>
+    <button type="button" class="rail-item" data-sec="1" aria-label="Ir a Proyectos"><span>02</span><i class="rail-bar"></i></button>
+    <button type="button" class="rail-item" data-sec="2" aria-label="Ir a Perfil"><span>03</span><i class="rail-bar"></i></button>
+  </nav>
 
   <div id="preview-title" aria-hidden="true">
     <span class="pt-title"></span>

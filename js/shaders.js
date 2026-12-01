@@ -1,9 +1,9 @@
 // shaders.js — malla ASCII unificada (fuente única GRID_CELL_SIZE), atlas tipográfico y GLSL.
 export const GRID_CELL_SIZE = 7;
 export const DEFAULT_CHARSET = ['.', ':', ';', '=', '+', 'x', '#', '%', '@'];
-export const ATLAS_CELL = 48;
+export const ATLAS_CELL = 56;
 
-/** Atlas horizontal (1 fila, un glifo por celda) en blanco sobre transparente; se usa el canal alfa. */
+/** Atlas horizontal (1 fila, un glifo por celda) en blanco Bold (700) con mayor cuerpo y padding seguro. */
 export function createGlyphAtlas(THREE, charset = DEFAULT_CHARSET) {
   const cell = ATLAS_CELL;
   const c = document.createElement('canvas');
@@ -11,8 +11,16 @@ export function createGlyphAtlas(THREE, charset = DEFAULT_CHARSET) {
   const g = c.getContext('2d');
   g.clearRect(0, 0, c.width, c.height);
   g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `700 ${Math.round(cell * 0.84)}px "JetBrains Mono","Space Mono",monospace`;
-  charset.forEach((ch, i) => g.fillText(ch, i * cell + cell / 2, cell / 2 + cell * 0.04));
+  // mayor cuerpo (~1.15× relativo a la casilla) con peso Bold 700 y margen interior para evitar recortes
+  g.font = `700 ${Math.round(cell * 0.94)}px "JetBrains Mono","Space Mono",monospace`;
+  g.lineJoin = 'round';
+  g.lineWidth = cell * 0.036;
+  g.strokeStyle = 'rgba(255,255,255,0.58)';
+  charset.forEach((ch, i) => {
+    const cx = i * cell + cell / 2, cy = cell / 2 + cell * 0.04;
+    g.strokeText(ch, cx, cy);
+    g.fillText(ch, cx, cy);
+  });
   const tex = new THREE.CanvasTexture(c);
   tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = true; tex.needsUpdate = true;
@@ -22,7 +30,7 @@ export function createGlyphAtlas(THREE, charset = DEFAULT_CHARSET) {
 const COMMON = /* glsl */`
 uniform sampler2D tAtlas;
 const float GLYPH_N = 9.0;
-const float ATLAS_CELL = 48.0;
+const float ATLAS_CELL = 56.0;
 // cellDev = tamaño de la celda en píxeles de dispositivo → LOD explícito (sin saltos de derivadas en los bordes de celda)
 float glyphAlpha(float g, vec2 f, float cellDev){
   f = clamp(f, 0.03, 0.97);
@@ -62,9 +70,51 @@ void main(){
   float g = floor(d.a);
   float al = (d.a - g) / 0.99;
   float ga = glyphAlpha(g, vec2(cellFrac.x, 1.0 - cellFrac.y), uCell * uDpr);
-  float a = clamp(ga * al * 1.25, 0.0, 1.0);
+  float a = clamp(ga * al * 1.38, 0.0, 1.0);
   if (a < 0.03) discard;
   gl_FragColor = vec4(d.rgb, a);
+}`;
+
+/* Bloom selectivo de fósforo (1/4 resolución, desenfoque gaussiano GPU + composición aditiva lighter). */
+export const BLOOM_FS = /* glsl */`
+uniform sampler2D tBloom;
+uniform vec2 uBloomSize;
+uniform vec2 uRes;
+uniform float uCell;
+uniform float uDpr;
+uniform float uStrength;
+varying vec2 vUv;
+void main(){
+  if (uStrength <= 0.002) discard;
+  vec2 frag = gl_FragCoord.xy / uDpr;
+  vec2 screenCss = vec2(frag.x, uRes.y - frag.y);
+  vec2 uv = screenCss / max(uBloomSize * (2.0 * uCell), vec2(1.0));
+  vec2 tx = 1.0 / max(uBloomSize, vec2(1.0));
+  vec3 sum = texture2D(tBloom, uv).rgb * 0.22;
+  // anillo interior (radio 1.15 texels)
+  sum += (
+    texture2D(tBloom, uv + vec2( tx.x,  0.0) * 1.15).rgb +
+    texture2D(tBloom, uv + vec2(-tx.x,  0.0) * 1.15).rgb +
+    texture2D(tBloom, uv + vec2( 0.0,  tx.y) * 1.15).rgb +
+    texture2D(tBloom, uv + vec2( 0.0, -tx.y) * 1.15).rgb
+  ) * 0.11;
+  // diagonales (radio 1.45 texels)
+  sum += (
+    texture2D(tBloom, uv + vec2( tx.x,  tx.y) * 1.10).rgb +
+    texture2D(tBloom, uv + vec2(-tx.x,  tx.y) * 1.10).rgb +
+    texture2D(tBloom, uv + vec2( tx.x, -tx.y) * 1.10).rgb +
+    texture2D(tBloom, uv + vec2(-tx.x, -tx.y) * 1.10).rgb
+  ) * 0.065;
+  // halo suave exterior (radio 2.4 texels)
+  sum += (
+    texture2D(tBloom, uv + vec2( tx.x,  0.0) * 2.4).rgb +
+    texture2D(tBloom, uv + vec2(-tx.x,  0.0) * 2.4).rgb +
+    texture2D(tBloom, uv + vec2( 0.0,  tx.y) * 2.4).rgb +
+    texture2D(tBloom, uv + vec2( 0.0, -tx.y) * 2.4).rgb
+  ) * 0.02;
+  float mx = max(sum.r, max(sum.g, sum.b));
+  if (mx < 0.006) discard;
+  gl_FragColor = vec4(sum, uStrength);
 }`;
 
 /* Capa 1 del agujero negro — brillo exterior puramente aditivo (AdditiveBlending / lighter), cero negro ni gris. */
@@ -153,10 +203,20 @@ uniform vec3 uBase;
 uniform vec3 uTint;
 uniform float uTintAmt;
 uniform float uVAspect;
+uniform vec2 uCandlePos;      // centro de iluminación ambiental de la llama en Sección 3 (CSS, y arriba)
+uniform float uCandleRad;     // radio amplio (~460–530 px)
+uniform float uCandleAmt;     // opacidad muy sutil (~0.08–0.13)
+uniform vec3 uCandleCol;      // temperatura viva (ámbar cálido ↔ matices coral/cian al agitar)
 varying vec2 vUv;
 void main(){
   vec2 frag = gl_FragCoord.xy / uDpr;
   vec3 col = mix(uBase, uTint, uTintAmt);
+
+  if (uCandleAmt > 0.002 && uCandleRad > 10.0) {
+    float dc = length(frag - uCandlePos);
+    float ct = clamp(1.0 - dc / uCandleRad, 0.0, 1.0);
+    col += uCandleCol * pow(ct, 2.15) * uCandleAmt;
+  }
 
   if (uBgAmt > 0.003 && uBgLive > 0.003) {
     // misma cuadrícula exacta (0,0 arriba-izquierda) y misma rampa Técnica que GRID_FS

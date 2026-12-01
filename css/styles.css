@@ -1,5 +1,5 @@
 :root {
-  --bg: #121315;
+  --bg: #0A0B0E;
   --fg: #F2F2F2;
   --fg2: #9A9A9A;
   --line: rgba(242, 242, 242, .14);
@@ -7,7 +7,14 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { background: var(--bg); scroll-behavior: auto; }
+html {
+  background: var(--bg);
+  scroll-behavior: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html::-webkit-scrollbar,
+body::-webkit-scrollbar { display: none; }
 body {
   background: var(--bg);
   color: var(--fg);
@@ -16,6 +23,8 @@ body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 body.bh-active { user-select: none; -webkit-user-select: none; }
 body.bh-hide-dom #hero-sub,
@@ -23,6 +32,64 @@ body.bh-hide-dom #scroll-hint {
   opacity: 0 !important;
   animation: none !important;
 }
+
+#vignette {
+  position: fixed; inset: 0; z-index: 3; pointer-events: none;
+  background: radial-gradient(ellipse 84% 80% at 50% 50%, transparent 56%, rgba(5, 6, 8, .58) 100%);
+}
+
+/* ---------- MICRO-HUD PERIMETRAL Y RIEL LATERAL ---------- */
+#hud {
+  position: fixed; inset: 0; z-index: 18; pointer-events: none;
+  transition: opacity 280ms ease;
+}
+#hud-tl, #hud-tr, #hud-bl {
+  position: fixed;
+  font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--fg); opacity: .42; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 7px;
+  transition: opacity 320ms ease;
+}
+#hud-tl { top: 22px; left: 26px; }
+#hud-tr { top: 22px; right: 26px; }
+#hud-bl { bottom: 28px; left: 26px; }
+#hud-bl.is-hidden { opacity: 0; }
+.hud-dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: rgba(242, 242, 242, .85);
+  box-shadow: 0 0 6px rgba(184, 236, 255, .45);
+  animation: hud-pulse 3.4s ease-in-out infinite;
+}
+@keyframes hud-pulse { 0%, 100% { opacity: .45 } 50% { opacity: 1 } }
+
+#section-rail {
+  position: fixed; right: 22px; top: 50%; transform: translateY(-50%);
+  z-index: 20; display: flex; flex-direction: column; align-items: flex-end; gap: 14px;
+  transition: opacity 280ms ease;
+}
+.rail-item {
+  appearance: none; background: transparent; border: 0; padding: 4px 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 9px;
+  font: inherit; font-size: 10.5px; letter-spacing: .14em; color: var(--fg);
+  opacity: .30; transition: opacity 260ms ease, color 260ms ease;
+}
+.rail-item:hover, .rail-item:focus-visible { opacity: .78; }
+.rail-item.active { opacity: 1; color: #F2F2F2; }
+.rail-bar {
+  display: block; width: 10px; height: 1px; background: currentColor;
+  transition: width 280ms ease, opacity 280ms ease;
+}
+.rail-item.active .rail-bar { width: 22px; }
+
+body.bh-active #hud,
+body.bh-active #section-rail,
+body.bh-hide-dom #hud,
+body.bh-hide-dom #section-rail {
+  opacity: 0; pointer-events: none;
+}
+body[data-state="DETAIL_RECT"] #hud { opacity: .10; }
+body[data-state="DETAIL_RECT"] #hud-bl,
+body[data-state="DETAIL_RECT"] #section-rail { opacity: 0; pointer-events: none; }
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -180,4 +247,10 @@ a:focus-visible, button:focus-visible { outline: 1px dashed var(--fg); outline-o
 @media (max-width: 900px) {
   #about .about-grid { grid-template-columns: 1fr; align-content: center; overflow: auto; }
   .about-col { justify-self: start !important; padding: 12px 24px; }
+}
+@media (max-width: 720px) {
+  #hud-bl { bottom: 56px; left: 18px; }
+  #hud-tl { left: 18px; }
+  #hud-tr { right: 18px; }
+  #section-rail { right: 12px; }
 }
