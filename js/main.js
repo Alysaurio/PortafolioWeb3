@@ -6,7 +6,7 @@ import { PHYSICS_CONFIG, ParticleSystem, centerAngle, boundaryAngle, segmentAt, 
 import { VideoManager } from './videoManager.js';
 
 /* ===================== CONFIGURACIÓN EDITABLE ===================== */
-const CONTACT_EMAIL = '[correo-pendiente@ejemplo.com]';
+const CONTACT_EMAIL = 'javier.quispe.b@tecsup.edu.pe';
 const BASE_BG = [0x0A / 255, 0x0B / 255, 0x0E / 255];
 const CLIP_LEN = 3.5, CROSSFADE = 0.8;       // clips del hero
 const HERO_EXIT = 0.18, HERO_ENTER = 0.12;   // umbral de scroll (fracción de viewport)
@@ -150,7 +150,7 @@ function start(projects, canvas, gl2, FONT) {
   const hudTr = $('#hud-tr'), hudBl = $('#hud-bl');
   const railBtns = Array.from(document.querySelectorAll('#section-rail .rail-item'));
   let scrollHintLabel = 'SCROLL ↓', scrollHintFade = 1;
-  let hudSectionIdx = -1, hudHintText = '[ MANTÉN CLIC ]', candleAmbAmt = 0;
+  let hudSectionIdx = -1, hudHintText = '[ MANTÉN CLIC ]', candleAmbAmt = 0, s3Sm = 0;
   // pistas contextuales autodestructivas durante la sesión
   const discoveredHints = { heroBh: false, ringPreview: false, detailOpen: false, candleStir: false };
 
@@ -175,8 +175,10 @@ function start(projects, canvas, gl2, FONT) {
     }
     if (prev === STATE.HERO_TEXT && s !== STATE.HERO_TEXT) {
       // bajada ALYSAURIO → Aro: siempre a 100 % del radio normal sin compresión previa
+      ps.cancelGalaxyTransition();
       ps.foldHeroToRing(R_base, RING_RB);
     } else if (prev !== STATE.HERO_TEXT && s === STATE.HERO_TEXT) {
+      ps.cancelGalaxyTransition();
       if (hasReachedRingMidpoint) {
         // detonación explosiva desde el aro comprimido al 50 % → reconstrucción limpia sin elasticidad
         hasReachedRingMidpoint = false; compressP = 0; chargeSm = 0; R = R_base;
@@ -189,24 +191,35 @@ function start(projects, canvas, gl2, FONT) {
     } else if (prev === STATE.DETAIL_RECT && s !== STATE.DETAIL_RECT) {
       ps.clearExplicitTargets();
       cursorWasInsideRect = false;
+    } else if (RING_STATES.has(prev) && s === STATE.ABOUT_DIVIDER) {
+      // bajada Sección 2 → Sección 3: espiral doble galáctica inversa en «S» hacia el nacimiento sobre SCROLL ↑
+      updateAboutBounds();
+      const s3Now = clamp01((scrollP - ABOUT_ENTER) / Math.max(0.1, 2.0 - ABOUT_ENTER));
+      s3Sm = s3Now;
+      ps.startGalaxyTransition(-1, R_base, RING_RB, aboutBaseY, aboutFullH * lerp(0.40, 1.0, s3Now), lerp(1.18, 1.0, s3Now));
+    } else if (prev === STATE.ABOUT_DIVIDER && RING_STATES.has(s)) {
+      // subida Sección 3 → Sección 2: núcleo central + espiral doble galáctica acelerada en «S» hacia el Aro
+      updateAboutBounds();
+      ps.startGalaxyTransition(1, R_base, RING_RB, aboutBaseY, aboutFullH * lerp(0.40, 1.0, s3Sm), lerp(1.18, 1.0, s3Sm));
     } else if (s === STATE.ABOUT_DIVIDER) {
       updateAboutBounds();
-      ps.distributeCandle(aboutHalfL, aboutMidY);
+      const hNow = aboutFullH * lerp(0.40, 1.0, s3Sm);
+      ps.distributeCandle(hNow * 0.5, aboutBaseY + hNow * 0.5, lerp(1.18, 1.0, s3Sm));
     } else if (prev === STATE.ABOUT_DIVIDER) {
+      ps.cancelGalaxyTransition();
       ps.clearExplicitTargets();
     }
   }
 
-  let aboutHalfL = 240, aboutMidY = 0;
+  let aboutBaseY = -260, aboutFullH = 480;
   function updateAboutBounds() {
     // anclaje preciso justo sobre SCROLL ↑ (scrollRect.top - 18, respaldo seguro H - 82 px)
     const rect = scrollHint ? scrollHint.getBoundingClientRect() : null;
     const baseCss = (rect && rect.height > 1 && rect.top > 40) ? Math.min(H - 82, rect.top - 18) : (H - 82);
     const topCss = H * 0.11;
-    const flameBaseY = H * 0.5 - baseCss;
+    aboutBaseY = H * 0.5 - baseCss;
     const flameTopY = H * 0.5 - topCss;
-    aboutHalfL = Math.max(90, (flameTopY - flameBaseY) * 0.5);
-    aboutMidY = (flameTopY + flameBaseY) * 0.5;
+    aboutFullH = Math.max(180, flameTopY - aboutBaseY);
   }
 
   function resize() {
@@ -785,13 +798,19 @@ function start(projects, canvas, gl2, FONT) {
 
     const curInsideRect = state === STATE.DETAIL_RECT && detailP > 0.85 && cur.valid && cursorInsideBox();
 
-    // límites verticales anclados sobre SCROLL ↑ (calculados en updateAboutBounds)
-    const aboutL = state === STATE.ABOUT_DIVIDER ? aboutHalfL : 0;
+    // escalado progresivo de la llama en Sección 3 según scroll (40 % → 100 % altura, +18 % → 100 % anchura)
+    const s3Target = state === STATE.ABOUT_DIVIDER ? clamp01((scrollP - ABOUT_ENTER) / Math.max(0.1, 2.0 - ABOUT_ENTER)) : s3Sm;
+    s3Sm += (s3Target - s3Sm) * expK(10, dt);
+    const curFlameH = aboutFullH * lerp(0.40, 1.00, s3Sm);
+    const aboutL = state === STATE.ABOUT_DIVIDER ? curFlameH * 0.5 : 0;
+    const aboutMidNow = aboutBaseY + curFlameH * 0.5;
+    const candleWScale = lerp(1.18, 1.00, s3Sm);
 
     ps.setTargets({
       mode: state === STATE.HERO_TEXT ? 0 : 1,
       R, rb: RING_RB, arcs, colors: colorsRef, box, junction: jn,
-      lineL: aboutL, lineY: aboutMidY, lrb: 16,
+      lineL: aboutL, lineY: aboutMidNow, lrb: 16,
+      candleWScale, s3Progress: s3Sm,
       enabled: RING_STATES.has(state),
       pusher,
       ringActive: RING_STATES.has(state),
@@ -823,10 +842,12 @@ function start(projects, canvas, gl2, FONT) {
     candleAmbAmt += (candleTarget - candleAmbAmt) * expK(3.5, dt);
     if (state === STATE.ABOUT_DIVIDER && candleTel.agit > 0.16) discoveredHints.candleStir = true;
     if (candleAmbAmt > 0.002) {
-      const flk = Math.sin(t * 5.7) * 0.50 + Math.sin(t * 11.3 + 1.4) * 0.30 + Math.sin(t * 17.9 + 3.1) * 0.20;
+      const flickVivid = lerp(1.55, 1.0, s3Sm);
+      const tf = t * (1 + (flickVivid - 1) * 0.45);
+      const flk = Math.sin(tf * 5.7) * 0.50 + Math.sin(tf * 11.3 + 1.4) * 0.30 + Math.sin(tf * 17.9 + 3.1) * 0.20;
       const ag = candleTel.agit;
-      const cRad = (455 + 48 * ag + 16 * flk) * Math.min(1.15, Math.max(0.82, Math.min(W, H) / 860));
-      const cAmt = candleAmbAmt * (0.088 + 0.038 * ag + 0.011 * flk);
+      const cRad = (455 + 48 * ag + 16 * flk * flickVivid) * Math.min(1.15, Math.max(0.82, Math.min(W, H) / 860));
+      const cAmt = candleAmbAmt * (0.088 + 0.038 * ag + 0.013 * flk * flickVivid + (flickVivid - 1) * 0.014);
       // ámbar cálido tenue en reposo ↔ breves matices coral / cian suave al agitar la llama
       const sw = 0.5 + 0.5 * Math.sin(t * 3.4);
       let cr = 1.00, cg = 0.64, cb = 0.26;

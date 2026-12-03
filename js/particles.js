@@ -171,14 +171,17 @@ function evalRectWaves(u, t) {
 }
 
 /* ---------- Envolvente volumétrica de llama de vela: bulbo lleno en la base (u ≈ 0.16) → punta fina (u → 1) ---------- */
-function candleHalfWidth(u) {
+function candleHalfWidth(u, wScale = 1) {
   u = u < 0 ? 0 : u > 1 ? 1 : u;
+  let hw;
   if (u <= 0.16) {
     const s = u / 0.16;
-    return 30.0 * (0.26 + 0.74 * Math.pow(Math.sin(s * HALF_PI), 0.65));
+    hw = 30.0 * (0.26 + 0.74 * Math.pow(Math.sin(s * HALF_PI), 0.65));
+  } else {
+    const q = (u - 0.16) / 0.84;
+    hw = 3.2 + 26.8 * Math.pow(1 - q, 1.38);
   }
-  const q = (u - 0.16) / 0.84;
-  return 3.2 + 26.8 * Math.pow(1 - q, 1.38);
+  return hw * wScale;
 }
 
 /* ------------------------- SDF de la escena ------------------------- */
@@ -221,7 +224,7 @@ function sdfScene(S, x, y) {
     if (f > ROPE_N - 1.001) f = ROPE_N - 1.001;
     const i0 = f | 0, fr = f - i0;
     const off = S.ro[i0] * (1 - fr) + S.ro[i0 + 1] * fr;
-    const hw = candleHalfWidth(u);
+    const hw = candleHalfWidth(u, S.candleWScale);
     const ex = Math.abs(x - off), ay = Math.abs(yLoc) - S.L, ey = ay > 0 ? ay : 0;
     const dd = Math.sqrt(ex * ex + ey * ey) - hw;
     if (dd < d) { d = dd; tComp = 3; }
@@ -583,6 +586,13 @@ export class ParticleSystem {
     // linterna óptica suave en HERO_TEXT (sin deformación) y telemetría ambiental de la llama en Sección 3
     this.heroLitX = 0; this.heroLitY = 0; this.heroLitAmt = 0;
     this.candleGlowX = 0; this.candleAgitSm = 0;
+    // extinción instantánea por corte de flujo en Sección 3 + coreografía galáctica en doble espiral «S» (S3 ↔ S2)
+    this.snuff = new Float32Array(n);
+    this.gx0 = new Float32Array(n); this.gy0 = new Float32Array(n);
+    this.galArm = new Uint8Array(n); this.galS = new Float32Array(n);
+    this.galOff = new Float32Array(n); this.galRadJ = new Float32Array(n);
+    this.galFlameU = new Float32Array(n); this.galFlameX = new Float32Array(n);
+    this.gal = { active: false, dir: 1, p: 0, dur: 0.84, R: 300, rb: 19.4, baseY: -260, flameH: 240, wScale: 1.18 };
 
     this.setProjects(N);
     this.ropeO = new Float32Array(ROPE_N); this.ropeV = new Float32Array(ROPE_N); this.ropeE = new Float32Array(ROPE_N);
@@ -609,7 +619,7 @@ export class ParticleSystem {
       curInsideRect: false, curWasInsideRect: false,
       pusher: null,
       jx: 0, jy: 0, jr: 0, jtx: 0, jty: 0, jtr: 0,
-      L: 0, LT: 0, lineY: 0, lrb: 13, ropeH: 400, ro: null,
+      L: 0, LT: 0, lineY: 0, lrb: 13, ropeH: 400, ro: null, candleWScale: 1, s3Progress: 1,
       ringActive: false, charge: 0, conqSeg: -1, conqP: 0, conqRawP: 0,
     };
   }
@@ -760,12 +770,13 @@ export class ParticleSystem {
   clearExplicitTargets() { this.hasTarget.fill(0); }
 
   /** Distribuye objetivos iniciales sesgados hacia el bulbo inferior (u = t^1.55 → ~64 % en la mitad inferior). */
-  distributeCandle(halfL, midY) {
+  distributeCandle(halfL, midY, wScale = 1) {
     const n = this.n, flameBaseY = midY - halfL, flameH = Math.max(10, 2 * halfL);
+    this.snuff.fill(0);
     for (let i = 0; i < n; i++) {
       const tNorm = (i + Math.random()) / n;
       const u = Math.pow(tNorm, 1.55);
-      const hw = candleHalfWidth(u);
+      const hw = candleHalfWidth(u, wScale);
       const rLat = (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw * 0.92;
       this.tx[i] = rLat;
       this.ty[i] = flameBaseY + u * flameH;
@@ -776,6 +787,184 @@ export class ParticleSystem {
       this.emerge[i] = 1;
     }
     this.ropeO.fill(0); this.ropeV.fill(0); this.ropeE.fill(0);
+  }
+
+  /** Inicia la transición galáctica en espiral doble «S» entre Sección 3 ↔ Sección 2 (dir=+1 subida, -1 bajada; 100 % interrumpible). */
+  startGalaxyTransition(dir, R, rb, baseY, flameH, wScale = 1.18) {
+    const n = this.n, g = this.gal;
+    g.active = true; g.dir = dir; g.p = 0; g.dur = 0.84;
+    g.R = R; g.rb = rb; g.baseY = baseY; g.flameH = Math.max(60, flameH); g.wScale = wScale;
+    this.snuff.fill(0); this.puff.fill(0); this.clusterFlight.fill(0); this.hasTarget.fill(0);
+    this.gapAge.fill(0); this.spawnAcc.fill(0);
+    if (dir < 0) { this.ropeO.fill(0); this.ropeV.fill(0); this.ropeE.fill(0); }
+
+    for (let i = 0; i < n; i++) {
+      const x0 = this.px[i], y0 = this.py[i];
+      this.gx0[i] = x0; this.gy0[i] = y0;
+      if (dir > 0) {
+        // subida S3 → S2: división equilibrada 50/50 en 2 brazos espirales opuestos (arm 0 y arm 1)
+        this.galArm[i] = i & 1;
+        this.galS[i] = ((i >> 1) + Math.random()) / Math.max(1, n >> 1);
+      } else {
+        // bajada S2 → S3: asigna brazo y parámetro s directamente según ángulo actual en el Aro (cero saltos)
+        let ang = Math.atan2(y0, x0);
+        if (ang < 0) ang += TWO_PI;
+        this.galArm[i] = ang < Math.PI ? 0 : 1;
+        this.galS[i] = (ang % Math.PI) / Math.PI;
+        const tNorm = (i + Math.random()) / n;
+        const uF = Math.pow(tNorm, 1.55);
+        this.galFlameU[i] = uF;
+        this.galFlameX[i] = (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * candleHalfWidth(uF, 1) * 0.90;
+      }
+      this.galOff[i] = (Math.random() * 2 - 1) * Math.sqrt(Math.random());
+      this.galRadJ[i] = (Math.random() * 2 - 1) * 0.86;
+      this.emerge[i] = 1;
+      this.phase[i] = 0;
+    }
+  }
+
+  cancelGalaxyTransition() {
+    this.gal.active = false;
+  }
+
+  /** Ejecuta un fotograma de la coreografía paramétrica galáctica en doble espiral «S» (S3 ↔ S2). */
+  _updateGalaxy(dt, t) {
+    const g = this.gal, S = this.S, n = this.n;
+    const hW = this.W * 0.5, hH = this.H * 0.5;
+    g.p += dt / g.dur;
+    const p = g.p >= 1 ? 1 : g.p;
+
+    // si estamos bajando a la llama, acompaña en vivo los límites/escala actuales del scroll de Sección 3
+    if (g.dir < 0 && S.L > 2) {
+      g.baseY = S.lineY - S.L;
+      g.flameH = Math.max(60, 2 * S.L);
+      g.wScale = S.candleWScale || 1.18;
+    }
+    const R = g.R, rb = g.rb;
+    const px = this.px, py = this.py, vxA = this.vx, vyA = this.vy;
+    const gx0 = this.gx0, gy0 = this.gy0, arm = this.galArm, gs = this.galS;
+    const gOff = this.galOff, gRadJ = this.galRadJ, fU = this.galFlameU, fX = this.galFlameX;
+    const ccr = this.cr, ccg = this.cg, ccb = this.cb, en = this.en;
+    const eCubic = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+    const eOut = (u) => 1 - Math.pow(1 - u, 3);
+    const spinTotal = 8.5; // ~1.35 vueltas fluidas con aceleración angular
+    const omega0 = 2.6, alpha = 2 * (spinTotal - omega0);
+
+    if (g.dir > 0) {
+      // === SUBIDA: SECCIÓN 3 (LLAMA) → SECCIÓN 2 (ARO) ===
+      for (let i = 0; i < n; i++) {
+        const s = gs[i], aOff = arm[i] * Math.PI;
+        const rCore = 7 + 16 * s;
+        const angCore = aOff - s * Math.PI * 1.65;
+        const coreX = Math.cos(angCore) * rCore, coreY = Math.sin(angCore) * rCore;
+        let nx, ny, eNow = 0.35;
+
+        if (p < 0.24) {
+          // Fase 1 (0.00 → 0.24): elevación y concentración limpia en núcleo central (0, 0)
+          const u1 = eCubic(p / 0.24);
+          nx = gx0[i] + (coreX - gx0[i]) * u1;
+          ny = gy0[i] + (coreY - gy0[i]) * u1;
+          eNow = 0.25 + 0.55 * u1;
+          const ck = 1 - Math.exp(-8 * dt);
+          ccr[i] += (1.0 - ccr[i]) * ck * 0.55;
+          ccg[i] += (0.92 - ccg[i]) * ck * 0.55;
+          ccb[i] += (0.78 - ccb[i]) * ck * 0.55;
+        } else if (p < 0.84) {
+          // Fase 2 (0.24 → 0.84): rotación acelerada en espiral doble galáctica «S» y expansión hacia R_main
+          const u = (p - 0.24) / 0.60;
+          const spin = omega0 * u + 0.5 * alpha * u * u;
+          const twist = Math.PI * (1.65 - 0.65 * eCubic(u));
+          const theta = aOff + spin - s * twist;
+          let rp = u * 1.25 - s * 0.25; rp = rp < 0 ? 0 : rp > 1 ? 1 : rp;
+          const rProg = eOut(rp);
+          const rTarget = R + gRadJ[i] * rb;
+          const spread = (1 - 0.55 * u) * 15 * gOff[i] * Math.sin(s * Math.PI);
+          const rad = rCore + (rTarget - rCore) * rProg + spread;
+          nx = Math.cos(theta) * rad;
+          ny = Math.sin(theta) * rad;
+          eNow = 0.42 + 0.48 * Math.sin(u * Math.PI);
+          if (u > 0.22) {
+            arcColor(S, nx, ny);
+            const ck = 1 - Math.exp(-(4.5 + 10 * u) * dt);
+            ccr[i] += (oR - ccr[i]) * ck; ccg[i] += (oG - ccg[i]) * ck; ccb[i] += (oB - ccb[i]) * ck;
+          }
+        } else {
+          // Fase 3 (0.84 → 1.00): fusión sin costuras y asentamiento en RING_IDLE al 100 %
+          const u3 = eOut((p - 0.84) / 0.16);
+          const theta = aOff + spinTotal - s * Math.PI;
+          const rTarget = R + gRadJ[i] * rb;
+          const rad = rTarget + (1 - u3) * 6 * gOff[i] * Math.sin(s * Math.PI);
+          nx = Math.cos(theta) * rad;
+          ny = Math.sin(theta) * rad;
+          eNow = (1 - u3) * 0.42;
+          arcColor(S, nx, ny);
+          const ck = 1 - Math.exp(-16 * dt);
+          ccr[i] += (oR - ccr[i]) * ck; ccg[i] += (oG - ccg[i]) * ck; ccb[i] += (oB - ccb[i]) * ck;
+        }
+        vxA[i] = (nx - px[i]) / Math.max(dt, 1e-3);
+        vyA[i] = (ny - py[i]) / Math.max(dt, 1e-3);
+        px[i] = Math.max(-hW + 1, Math.min(hW - 1, nx));
+        py[i] = Math.max(-hH + 1, Math.min(hH - 1, ny));
+        en[i] = eNow;
+      }
+    } else {
+      // === BAJADA INVERSA: SECCIÓN 2 (ARO) → SECCIÓN 3 (LLAMA COMPACTA SOBRE SCROLL ↑) ===
+      for (let i = 0; i < n; i++) {
+        const s = gs[i];
+        const r0 = Math.hypot(gx0[i], gy0[i]);
+        const ang0 = Math.atan2(gy0[i], gx0[i]);
+        const rCore = 7 + 15 * s;
+        let nx, ny, eNow = 0.35;
+
+        if (p < 0.62) {
+          // Fase 1 inversa (0.00 → 0.62): el aro se enrolla en espiral doble en «S» contrayéndose al núcleo (0, 0)
+          const w = p / 0.62;
+          const spin = -(omega0 * w + 0.5 * alpha * w * w);
+          const twistAdd = Math.PI * 0.65 * eCubic(w) * s;
+          const theta = ang0 + spin + twistAdd;
+          let cp = w * 1.22 - (1 - s) * 0.22; cp = cp < 0 ? 0 : cp > 1 ? 1 : cp;
+          const cProg = eCubic(cp);
+          const spread = Math.sin(w * Math.PI) * 14 * gOff[i] * Math.sin(s * Math.PI);
+          const rad = r0 + (rCore - r0) * cProg + spread;
+          nx = Math.cos(theta) * rad;
+          ny = Math.sin(theta) * rad;
+          eNow = 0.32 + 0.52 * Math.sin(w * Math.PI);
+          if (w > 0.30) {
+            evalCandleColor(nx, ny, fU[i], 0.55, 0.72, t);
+            const ck = 1 - Math.exp(-(4 + 8 * w) * dt);
+            ccr[i] += (cdR - ccr[i]) * ck; ccg[i] += (cdG - ccg[i]) * ck; ccb[i] += (cdB - ccb[i]) * ck;
+          }
+        } else {
+          // Fase 2 inversa (0.62 → 1.00): descenso desde el centro e ignición de la llama anclada sobre SCROLL ↑
+          const u2 = eCubic((p - 0.62) / 0.38);
+          const endTheta = ang0 - spinTotal + Math.PI * 0.65 * s;
+          const sx = Math.cos(endTheta) * rCore, sy = Math.sin(endTheta) * rCore;
+          const txF = fX[i] * g.wScale;
+          const tyF = g.baseY + fU[i] * g.flameH;
+          nx = sx + (txF - sx) * u2;
+          ny = sy + (tyF - sy) * u2;
+          eNow = (1 - u2) * 0.55;
+          evalCandleColor(nx, ny, fU[i], Math.min(1, Math.abs(txF) / Math.max(3, candleHalfWidth(fU[i], g.wScale))), (1 - u2) * 0.65, t);
+          const ck = 1 - Math.exp(-12 * dt);
+          ccr[i] += (cdR - ccr[i]) * ck; ccg[i] += (cdG - ccg[i]) * ck; ccb[i] += (cdB - ccb[i]) * ck;
+        }
+        vxA[i] = (nx - px[i]) / Math.max(dt, 1e-3);
+        vyA[i] = (ny - py[i]) / Math.max(dt, 1e-3);
+        px[i] = Math.max(-hW + 1, Math.min(hW - 1, nx));
+        py[i] = Math.max(-hH + 1, Math.min(hH - 1, ny));
+        en[i] = eNow;
+      }
+    }
+
+    if (g.p >= 1) {
+      g.active = false;
+      for (let i = 0; i < n; i++) {
+        this.phase[i] = 0; this.arrived[i] = 1; this.hasTarget[i] = 0;
+        if (g.dir > 0) { vxA[i] *= 0.15; vyA[i] *= 0.15; }
+        else { vxA[i] *= 0.25; vyA[i] = Math.max(70, Math.min(240, vyA[i] * 0.3 + 120)); }
+      }
+      if (g.dir > 0) S.L = 0;
+    }
   }
 
   /* ==================== AGUJERO NEGRO EN HERO_TEXT ==================== */
@@ -952,6 +1141,8 @@ export class ParticleSystem {
     } else { S.boxOn = false; S.vidR = 0; }
     S.jtx = t.junction.x; S.jty = t.junction.y; S.jtr = t.junction.r;
     S.LT = t.lineL; S.lineY = t.lineY || 0; S.lrb = t.lrb || 13;
+    S.candleWScale = t.candleWScale !== undefined ? t.candleWScale : 1;
+    S.s3Progress = t.s3Progress !== undefined ? t.s3Progress : 1;
     if (t.lineL > 2) S.ropeH = t.lineL;
     this.cursorEnabled = t.enabled;
   }
@@ -959,47 +1150,58 @@ export class ParticleSystem {
   _rope(dt, cur) {
     const S = this.S, n = ROPE_N, o = this.ropeO, v = this.ropeV, e = this.ropeE;
     const maxX = 72; // límite horizontal seguro: nunca invade los textos laterales («Sobre mí» / «Contacto»)
-    const dy = (2 * S.ropeH) / (n - 1), c2 = (340 / dy) ** 2, steps = 4, h = dt / steps;
+    const dy = (2 * S.ropeH) / (n - 1), c2 = (380 / dy) ** 2, steps = 4, h = dt / steps;
     const t = S.time;
-    const eDecay = Math.exp(-2.8 * dt);
+    const s3 = S.s3Progress !== undefined ? S.s3Progress : 1;
+    const vivid = 1.0 + 0.55 * (1 - s3); // titileo más vivo arriba (s3 ≈ 0) → más sereno abajo (s3 = 1)
+    const eDecay = Math.exp(-3.4 * dt);
     for (let k = 0; k < n; k++) e[k] *= eDecay;
 
-    if (cur.valid && S.LT > 50) {
+    if (cur.valid && S.LT > 30) {
       const cSp = Math.hypot(cur.vx, cur.vy);
       for (let k = 1; k < n - 1; k++) {
+        const u = k / (n - 1);
         const yNode = S.lineY - S.ropeH + k * dy;
         const ddy = Math.abs(yNode - cur.y);
-        if (ddy > 96) continue;
-        const w = (1 - ddy / 96) ** 2;
-        const prox = Math.max(0, 1 - Math.abs(cur.x - o[k]) / 105);
-        const wp = w * prox;
-        if (wp > 0.002) {
-          // empuje lateral moderado + excitación térmica local (sin latigazo elástico excesivo)
+        if (ddy > 105) continue;
+        const w = (1 - ddy / 105) ** 2;
+        const distX = Math.abs(cur.x - o[k]);
+        const hw = candleHalfWidth(u, S.candleWScale);
+        if (distX < hw + 22) {
+          // paso directo por la llama
+          const wp = w * Math.max(0, 1 - distX / (hw + 22));
           const clampedX = Math.max(-maxX, Math.min(maxX, cur.x));
-          v[k] += cur.vx * 0.085 * wp + (clampedX - o[k]) * 10 * wp * dt;
-          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.25 + cSp / 650) * 0.85);
+          v[k] += cur.vx * 0.095 * wp + (clampedX - o[k]) * 10 * wp * dt;
+          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.35 + cSp / 550) * 0.95);
+        } else if (distX < 155 && cSp > 110) {
+          // corriente de aire por proximidad lateral: inclina suavemente la parte superior como una brisa fugaz
+          const proxAir = (1 - (distX - (hw + 22)) / (155 - (hw + 22)));
+          const topBias = 0.25 + 0.75 * Math.pow(u, 1.2);
+          const air = w * proxAir * proxAir * topBias;
+          v[k] += cur.vx * 0.075 * air;
+          e[k] = Math.min(1, e[k] + air * Math.min(1, cSp / 900) * 0.55);
         }
       }
     }
-    // amortiguamiento alto (casi crítico) + restauración rápida + oscilación sutil más notoria arriba que en la base firme
-    const damp = Math.exp(-11.5 * h);
+    // amortiguamiento alto (casi crítico) + restauración veloz + oscilación viva de vela en la parte superior
+    const damp = Math.exp(-12.5 * h);
     for (let s = 0; s < steps; s++) {
       for (let k = 1; k < n - 1; k++) {
         const u = k / (n - 1);
-        const swayEnv = Math.pow(u, 1.35); // base firme (u ≈ 0), lengua superior con suave vaivén de vela
-        const idle = (Math.sin(u * 6.2 - t * 2.5) * 4.8 + Math.sin(u * 10.8 - t * 3.9) * 2.1) * swayEnv;
+        const swayEnv = Math.pow(u, 1.32); // base firme (u ≈ 0), lengua superior baila con soltura
+        const tf = t * (1 + 0.35 * (1 - s3));
+        const idle = (Math.sin(u * 6.5 - tf * 3.8) * 5.2 + Math.sin(u * 11.4 - tf * 6.1) * 2.4) * swayEnv * (0.85 + 0.25 * vivid);
         const lap = c2 * (o[k - 1] + o[k + 1] - 2 * o[k]);
-        const advectUp = (o[k - 1] - o[k]) * 20; // convección ascendente hacia la punta de la vela
-        v[k] += (lap + advectUp - 42 * (o[k] - idle)) * h;
+        const advectUp = (o[k - 1] - o[k]) * 34; // convección ascendente ágil hacia la punta
+        v[k] += (lap + advectUp - 48 * (o[k] - idle)) * h;
       }
       for (let k = 1; k < n - 1; k++) {
         v[k] *= damp;
         o[k] += v[k] * h;
-        if (o[k] > maxX) { o[k] = maxX; v[k] *= 0.25; }
-        else if (o[k] < -maxX) { o[k] = -maxX; v[k] *= 0.25; }
+        if (o[k] > maxX) { o[k] = maxX; v[k] *= 0.2; }
+        else if (o[k] < -maxX) { o[k] = -maxX; v[k] *= 0.2; }
       }
       o[0] = 0; v[0] = 0;
-      // punta superior libre pero contenida (sigue con suavidad al nodo inferior)
       o[n - 1] = o[n - 2] * 0.96; v[n - 1] = v[n - 2] * 0.9;
     }
     // promedia desplazamiento y agitación del tercio inferior-medio para acoplar el resplandor ambiental de Sección 3
@@ -1557,11 +1759,20 @@ export class ParticleSystem {
     }
 
     // --- suavizado de unión y cuerda ---
-    const kj = 1 - Math.exp(-14 * dt), kl = 1 - Math.exp(-5 * dt);
+    const kj = 1 - Math.exp(-14 * dt), kl = 1 - Math.exp(-9 * dt);
     if (S.jr < 1.5 && S.jtr > 1.5) { S.jx = S.jtx; S.jy = S.jty; }
     S.jx += (S.jtx - S.jx) * kj; S.jy += (S.jty - S.jy) * kj; S.jr += (S.jtr - S.jr) * kj;
     S.L += (S.LT - S.L) * kl;
     this._rope(dt, cur);
+
+    // --- transición galáctica en doble espiral «S» entre Sección 3 ↔ Sección 2 (cero fragmentos sueltos) ---
+    if (this.gal.active) {
+      this._updateGalaxy(dt, t);
+      const area = this._area();
+      this.areaSm += (area - this.areaSm) * (1 - Math.exp(-6 * dt));
+      this._splat(t, this.areaSm / (cs * cs * n) * C.fill);
+      return;
+    }
 
     // --- balanceo y regeneración progresiva de huecos (aro + arito) ---
     this._rebalanceGaps(dt);
@@ -1628,12 +1839,28 @@ export class ParticleSystem {
     const local = S.local, isDetail = S.isDetail && S.boxOn;
     const aritoBarrier = !isDetail && S.boxOn && S.vidR > 1;
     const aboutOn = S.mode === 1 && !S.ringActive && !isDetail && S.L > 2;
-    const aboutTouch = aboutOn && cur.valid && curSl > 0.5 && curSp > 35;
     const aboutMaxX = 74;
     const flameBaseY = S.lineY - S.L, flameTopY = S.lineY + S.L, flameH = Math.max(10, 2 * S.L);
-    const aboutRetK = 360, aboutRetC = 2 * 1.05 * Math.sqrt(aboutRetK);
-    const aboutHoldDamp = Math.exp(-10.5 * dt);
-    const ropeO = this.ropeO, ropeE = this.ropeE;
+    const candleWScale = S.candleWScale || 1;
+    const aboutRetK = 420, aboutRetC = 2 * 1.05 * Math.sqrt(aboutRetK);
+    const aboutHoldDamp = Math.exp(-11.0 * dt);
+    const ropeO = this.ropeO, ropeE = this.ropeE, snuff = this.snuff;
+    // detección de corte transversal por el cursor sobre el eje de la llama (extinción instantánea del tramo superior)
+    let cutActive = false, cutY = 0, cutDirX = 0, cutSpd = 0;
+    if (aboutOn && cur.valid && curSl > 0.8 && curSp > 55 && cur.y >= flameBaseY - 6 && cur.y <= flameTopY + 10) {
+      const uCut = Math.max(0, Math.min(1, (cur.y - flameBaseY) / flameH));
+      let rfC = uCut * (ROPE_N - 1); if (rfC > ROPE_N - 1.001) rfC = ROPE_N - 1.001;
+      const riC = rfC | 0, spCut = ropeO[riC];
+      const hwCut = candleHalfWidth(uCut, candleWScale);
+      const crossedAxis = (cur.px - spCut) * (cur.x - spCut) <= 0;
+      const inFlame = Math.abs(cur.x - spCut) < hwCut + 14;
+      if (crossedAxis || inFlame) {
+        cutActive = true; cutY = cur.y;
+        cutDirX = Math.abs(curUx) > 0.15 ? curUx : (cur.x >= spCut ? 1 : -1);
+        cutSpd = curSp;
+      }
+    }
+    const aboutTouch = aboutOn && cur.valid && curSl > 0.5 && curSp > 45;
     const sxHalfW = Math.max(220, this.textHalfW * 1.15), sxHalfH = Math.max(90, H * 0.22);
     const bhTemp = this.bhTemp, heroCk = 1 - Math.exp(-7.5 * dt);
     const pt = this._pt;
@@ -1641,7 +1868,43 @@ export class ParticleSystem {
     for (let i = 0; i < n; i++) {
       let x = px[i], y = py[i], vx = vxA[i], vy = vyA[i];
       let ph = phase[i], waveE = 0;
-      if (emerge[i] < 1) emerge[i] = Math.min(1, emerge[i] + dt * 6.5);
+      if (emerge[i] < 1) emerge[i] = Math.min(1, emerge[i] + dt * 9.5);
+
+      // extinción ultrarrápida (95–135 ms) de partículas por encima del corte en Sección 3 → reciclaje inmediato a la base
+      if (aboutOn) {
+        if (cutActive && y > cutY - 6 && snuff[i] <= 0) {
+          snuff[i] = 1.0;
+          const gust = (170 + Math.min(cutSpd, 1400) * 0.30) * (0.72 + 0.56 * rnd[i]);
+          vx += cutDirX * gust + (rnd[i] - 0.5) * 90;
+          vy += 110 + 130 * rnd[i];
+          hasT[i] = 0; ph = 1;
+        }
+        if (snuff[i] > 0) {
+          snuff[i] -= dt / (0.095 + 0.040 * rnd[i]);
+          const snDamp = Math.exp(-5.0 * dt);
+          vx *= snDamp;
+          vy = (vy + 190 * dt) * snDamp;
+          x += vx * dt; y += vy * dt;
+          if (x < -aboutMaxX) x = -aboutMaxX; else if (x > aboutMaxX) x = aboutMaxX;
+          if (snuff[i] <= 0 || y >= flameTopY) {
+            // apagada → renace inmediatamente en el bulbo base para regenerar velozmente hacia arriba
+            const uNew = Math.random() * 0.065;
+            y = flameBaseY + uNew * flameH;
+            const hw0 = candleHalfWidth(uNew, candleWScale);
+            const sp0 = ropeO[Math.min(ROPE_N - 1, (uNew * (ROPE_N - 1)) | 0)];
+            x = sp0 + (Math.random() * 2 - 1) * hw0 * 0.86;
+            vx = (Math.random() - 0.5) * 24; vy = 90 + Math.random() * 65;
+            snuff[i] = 0; ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0; emerge[i] = 0.06;
+            evalCandleColor(x, y, uNew, Math.abs(x - sp0) / Math.max(3, hw0), 0.15, t);
+            ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
+          }
+          px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = ph;
+          en[i] = Math.max(0, snuff[i] * 0.35);
+          continue;
+        }
+      } else if (snuff[i] > 0) {
+        snuff[i] = 0;
+      }
 
       // 1) impulso del cursor o del círculo del «arito» (expansión radial/lateral tipo aro de humo + tope contenido)
       if (capActive) {
@@ -1675,18 +1938,18 @@ export class ParticleSystem {
         }
       }
 
-      // 2b) perturbación térmica tipo llama de vela en ABOUT_DIVIDER (empuje moderado + flotabilidad ascendente + rizo)
-      if (aboutTouch) {
+      // 2b) perturbación térmica en la zona inferior o cercana al paso del cursor en ABOUT_DIVIDER
+      if (aboutTouch && (!cutActive || y <= cutY)) {
         const l = ((x - cur.px) * curSx + (y - cur.py) * curSy) / curSl2, s = l < 0 ? 0 : l > 1 ? 1 : l;
         const dx = x - (cur.px + curSx * s), dy = y - (cur.py + curSy * s), d2 = dx * dx + dy * dy;
-        const cR = 64, cR2 = cR * cR;
+        const cR = 58, cR2 = cR * cR;
         if (d2 < cR2) {
           const d = Math.sqrt(d2) + 1e-4, f = 1 - d / cR, f2 = f * f;
-          const mag = Math.min(curSp, 1600) * 0.26 * f2;
-          const upKick = (130 + Math.min(curSp, 1400) * 0.24) * f2 * (0.7 + 0.6 * rnd[i]);
-          vx += curUx * mag * 0.62 + (dx / d) * mag * 0.28 + (rnd[i] - 0.5) * 75 * f2;
+          const mag = Math.min(curSp, 1600) * 0.24 * f2;
+          const upKick = (210 + Math.min(curSp, 1400) * 0.30) * f2 * (0.7 + 0.6 * rnd[i]);
+          vx += curUx * mag * 0.58 + (dx / d) * mag * 0.24 + (rnd[i] - 0.5) * 75 * f2;
           vy += upKick + Math.max(0, curUy) * mag * 0.35;
-          ph = 1; t1[i] = 0; arrived[i] = 0; hasT[i] = 0; heat[i] = Math.max(heat[i], 0.82 * f);
+          ph = 1; t1[i] = 0; arrived[i] = 0; hasT[i] = 0; heat[i] = Math.max(heat[i], 0.85 * f);
         }
       }
 
@@ -1926,7 +2189,7 @@ export class ParticleSystem {
             if (rf > ROPE_N - 1.001) rf = ROPE_N - 1.001;
             const ri = rf | 0, rfr = rf - ri;
             const spX = ropeO[ri] * (1 - rfr) + ropeO[ri + 1] * rfr;
-            const hwL = candleHalfWidth(yNorm);
+            const hwL = candleHalfWidth(yNorm, candleWScale);
             const distFrac = Math.min(1.25, Math.abs(x - spX) / Math.max(3, hwL));
             const agit = Math.min(1, Math.max(ropeE[ri], Math.min(1, Math.hypot(vx, vy) / 480) * 0.85, (ph === 3 && !hasT[i]) ? 0.45 : 0));
             evalCandleColor(x, y, yNorm, distFrac, agit, t);
@@ -1963,27 +2226,25 @@ export class ParticleSystem {
             ay += (tyA[i] - y) * C.detailHoldK;
             vx = (vx + ax * dt) * detRest; vy = (vy + ay * dt) * detRest;
           } else if (aboutOn) {
-            // flujo térmico ascendente continuo (lento y denso en bulbo inferior → rápido y fino hacia la punta)
+            // convección ascendente ágil de vela real (~2.4× más veloz: bulbo denso abajo → lengua veloz arriba)
             const uNow = Math.max(0, Math.min(1, (y - flameBaseY) / flameH));
             let rf = uNow * (ROPE_N - 1); if (rf > ROPE_N - 1.001) rf = ROPE_N - 1.001;
             const ri = rf | 0, rfr = rf - ri;
             const spX = ropeO[ri] * (1 - rfr) + ropeO[ri + 1] * rfr;
-            const hwNow = candleHalfWidth(uNow);
+            const hwNow = candleHalfWidth(uNow, candleWScale);
             const dxAx = x - spX, absDx = Math.abs(dxAx);
-            // velocidad ascendente creciente con u → conservación de masa mantiene ~62–64 % del volumen en la mitad inferior
-            const vRise = (52 + 122 * Math.pow(uNow, 1.35)) * (0.82 + 0.36 * rnd[i]);
-            ay += (vRise - vy) * 5.4;
-            // contención lateral en lágrima (sin rebote elástico) + ligero vaivén en la lengua superior
-            ax += Math.sin(t * 3.1 - uNow * 7.5 + rnd[i] * 6.28) * (12 + 62 * uNow * uNow);
+            const vRise = (128 + 290 * Math.pow(uNow, 1.35)) * (0.82 + 0.36 * rnd[i]);
+            ay += (vRise - vy) * 8.5;
+            // contención lateral en lágrima (sin rebote elástico) + baile vivo en la punta superior
+            ax += Math.sin(t * 4.8 - uNow * 8.5 + rnd[i] * 6.28) * (16 + 84 * uNow * uNow);
             if (absDx > hwNow) {
-              ax -= (dxAx > 0 ? 1 : -1) * (absDx - hwNow) * 260;
+              ax -= (dxAx > 0 ? 1 : -1) * (absDx - hwNow) * 290;
             } else {
-              ax -= dxAx * (10 + 34 * uNow * uNow);
+              ax -= dxAx * (12 + 40 * uNow * uNow);
             }
-            // espaciado suave solo dentro del bulbo para volumen orgánico uniforme
-            ax += rx * C.spacing * 0.32; ay += ry * C.spacing * 0.16;
+            ax += rx * C.spacing * 0.28; ay += ry * C.spacing * 0.14;
             vx = (vx + ax * dt) * aboutHoldDamp;
-            vy = (vy + ay * dt) * Math.exp(-3.2 * dt);
+            vy = (vy + ay * dt) * Math.exp(-3.4 * dt);
           } else {
             // energía cinética acumulada durante la compresión reversible al subir hacia ALYSAURIO
             if (charge > 0.002) {
@@ -2096,16 +2357,16 @@ export class ParticleSystem {
           // recicla al instante de vuelta al nacimiento en la base (u ∈ [0, 0.06]) con fade-in rápido (cero cúmulo arriba)
           const uNew = Math.random() * 0.06;
           y = flameBaseY + uNew * flameH;
-          const hw0 = candleHalfWidth(uNew);
+          const hw0 = candleHalfWidth(uNew, candleWScale);
           const sp0 = ropeO[Math.min(ROPE_N - 1, (uNew * (ROPE_N - 1)) | 0)];
           x = sp0 + (Math.random() * 2 - 1) * hw0 * 0.86;
-          vx = (Math.random() - 0.5) * 16; vy = 32 + Math.random() * 24;
-          ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0; emerge[i] = 0.04;
+          vx = (Math.random() - 0.5) * 24; vy = 88 + Math.random() * 64;
+          ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0; emerge[i] = 0.06;
           evalCandleColor(x, y, uNew, Math.abs(x - sp0) / Math.max(3, hw0), 0, t);
           ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
         } else if (y < flameBaseY - 2) {
           y = flameBaseY - 2;
-          if (vy < 22) vy = 22 + Math.random() * 14;
+          if (vy < 72) vy = 72 + Math.random() * 38;
         }
       }
       if (x < -hW + 1) { x = -hW + 1; vx = Math.abs(vx) * 0.4; } else if (x > hW - 1) { x = hW - 1; vx = -Math.abs(vx) * 0.4; }
@@ -2129,23 +2390,32 @@ export class ParticleSystem {
     const w25 = this._w25 || (this._w25 = new Float32Array(25));
     const px = this.px, py = this.py, emerge = this.emerge, puff = this.puff;
     const puffSpan = Math.max(0.2, C.smokeMaxSplatRadius - 1.0);
-    const aboutSplat = S.mode === 1 && !S.ringActive && !S.isDetail && S.L > 2;
+    const aboutSplat = S.mode === 1 && !S.ringActive && !S.isDetail && S.L > 2 && !this.gal.active;
     const flameBaseY = S.lineY - S.L, flameH = Math.max(10, 2 * S.L);
+    const snuff = this.snuff;
+    const s3 = S.s3Progress !== undefined ? S.s3Progress : 1;
+    const flickVivid = aboutSplat ? (1.0 + 0.55 * (1 - s3)) : 1.0;
 
     for (let i = 0; i < n; i++) {
       // origen superior-izquierdo unificado con BG_FS y GRID_FS
       const gx = (px[i] + hW) / cs, gy = (hH - py[i]) / cs, cx = Math.floor(gx), cy = Math.floor(gy);
-      const pf = S.ringActive && !S.isDetail ? puff[i] : 0;
+      const pf = S.ringActive && !S.isDetail && !this.gal.active ? puff[i] : 0;
       const e = this.en[i], r = this.cr[i], g = this.cg[i], b = this.cb[i];
       let emW = emerge[i];
       if (aboutSplat) {
-        // desvanecimiento suave en el tramo superior (u > 0.85 → 1.0) antes de reciclarse a la base
-        const uP = (py[i] - flameBaseY) / flameH;
-        if (uP >= 1.0) continue;
-        if (uP > 0.85) {
-          const ft = (1.0 - uP) / 0.15;
-          emW *= ft * ft * (3 - 2 * ft);
+        if (snuff[i] > 0) {
+          // extinción ultrarrápida en chispas tenues (. :) tras el corte del cursor
+          emW *= snuff[i] * snuff[i];
           if (emW < 0.01) continue;
+        } else {
+          // desvanecimiento suave en el tramo superior (u > 0.85 → 1.0) antes de reciclarse a la base
+          const uP = (py[i] - flameBaseY) / flameH;
+          if (uP >= 1.0) continue;
+          if (uP > 0.85) {
+            const ft = (1.0 - uP) / 0.15;
+            emW *= ft * ft * (3 - 2 * ft);
+            if (emW < 0.01) continue;
+          }
         }
       }
       if (pf <= 0.05) {
@@ -2250,11 +2520,16 @@ export class ParticleSystem {
         E = Math.min(1, E + flash * 0.85);
       }
       if (aboutSplat) {
-        // preserva el bulbo denso en la base y afina orgánicamente solo la punta superior hacia . : ;
+        // preserva el bulbo denso en la base y afina orgánicamente la punta; titileo lumínico más vivo arriba (s3 ≈ 0)
         const uG = (cellWy - flameBaseY) / flameH;
         if (uG > 0.78) {
           let ft = (1.0 - uG) / 0.22; ft = ft < 0 ? 0 : ft > 1 ? 1 : ft;
           L *= 0.18 + 0.82 * ft * ft * (3 - 2 * ft);
+        }
+        if (flickVivid > 1.01) {
+          const tf = t * (5.2 * flickVivid);
+          const fWave = 0.5 + 0.5 * (Math.sin(tf + uG * 4.5) * 0.6 + Math.sin(tf * 1.73 - uG * 7.2 + hs * 3.1) * 0.4);
+          L *= 1 + (flickVivid - 1) * (0.28 * fWave - 0.06);
         }
       }
       // linterna óptica suave en HERO_TEXT (realce de contraste sin deformación)
@@ -2325,7 +2600,8 @@ export class ParticleSystem {
       // estampado selectivo en el búfer de bloom (1/4 res) solo para glifos densos (# % @), crestas energéticas y linterna
       if (gl >= 5.5 || E > 0.30 || flash > 0.08 || lit > 0.12) {
         const denseW = gl >= 5.5 ? ((gl - 5.2) / 3.8) : 0;
-        const bwW = Math.min(1.35, (denseW * 0.42 + E * 0.52 + flash * 0.65 + lit * 0.48)) * al * 0.34;
+        const vividBloom = aboutSplat ? (1 + (flickVivid - 1) * 0.52) : 1;
+        const bwW = Math.min(1.45, (denseW * 0.42 + E * 0.52 + flash * 0.65 + lit * 0.48) * vividBloom) * al * 0.34;
         if (bwW > 0.01) {
           const bi = (gyCell >> 1) * bw + (gxCell >> 1);
           bR[bi] += rr * bwW; bG[bi] += gg * bwW; bB[bi] += bb * bwW;
