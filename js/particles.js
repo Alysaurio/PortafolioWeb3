@@ -20,7 +20,8 @@ export const PHYSICS_CONFIG = {
   dwellRetractDurationMs: 280,       // ms de retroceso suave del contador y líneas al salir del segmento
   ringColorMode: 'vibrantAccent',    // calibración cromática del aro: 'vibrantAccent' | 'complementary'
   magneticBrake: 0.20,               // 20 % — leve rebote elástico en el Aro y Hero
-  cursorRadius: 85,                  // px, radio base restaurado (sin «arito» activo)
+  cursorRadius: 85,                  // px, radio base restaurado (sin «arito» activo) y radio de brisa en Sección 3
+  candleSolidRadius: 32,             // px, núcleo sólido impenetrable del cursor sobre la llama de vela (Sección 3)
   xsphCohesion: 0.30,                // arrastre de vecinas (XSPH)
   dispersionDrag: 0.94,              // fricción atmosférica progresiva en Fase 1 (0.935–0.945)
   smokeCurlStrength: 340,            // px/s², turbulencia curl-noise 2D tipo aro de humo
@@ -586,8 +587,10 @@ export class ParticleSystem {
     // linterna óptica suave en HERO_TEXT (sin deformación) y telemetría ambiental de la llama en Sección 3
     this.heroLitX = 0; this.heroLitY = 0; this.heroLitAmt = 0;
     this.candleGlowX = 0; this.candleAgitSm = 0;
-    // extinción instantánea por corte de flujo en Sección 3 + coreografía galáctica en doble espiral «S» (S3 ↔ S2)
+    // flujo continuo (flameLife), extinción en sombra térmica (snuff) y coreografía galáctica en «S» (S3 ↔ S2)
+    this.flameLife = new Float32Array(n);
     this.snuff = new Float32Array(n);
+    for (let i = 0; i < n; i++) this.flameLife[i] = Math.random();
     this.gx0 = new Float32Array(n); this.gy0 = new Float32Array(n);
     this.galArm = new Uint8Array(n); this.galS = new Float32Array(n);
     this.galOff = new Float32Array(n); this.galRadJ = new Float32Array(n);
@@ -780,6 +783,7 @@ export class ParticleSystem {
       const rLat = (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw * 0.92;
       this.tx[i] = rLat;
       this.ty[i] = flameBaseY + u * flameH;
+      this.flameLife[i] = u;
       this.hasTarget[i] = 1;
       this.phase[i] = 3;
       this.arrived[i] = 0;
@@ -961,7 +965,11 @@ export class ParticleSystem {
       for (let i = 0; i < n; i++) {
         this.phase[i] = 0; this.arrived[i] = 1; this.hasTarget[i] = 0;
         if (g.dir > 0) { vxA[i] *= 0.15; vyA[i] *= 0.15; }
-        else { vxA[i] *= 0.25; vyA[i] = Math.max(70, Math.min(240, vyA[i] * 0.3 + 120)); }
+        else {
+          this.flameLife[i] = Math.min(0.95, Math.max(0.01, fU[i]));
+          this.snuff[i] = 0;
+          vxA[i] *= 0.25; vyA[i] = 220 + 110 * this.rnd[i];
+        }
       }
       if (g.dir > 0) S.L = 0;
     }
@@ -1044,19 +1052,38 @@ export class ParticleSystem {
     return { x: this.candleGlowX, y: flameBaseY + this.S.L * 0.68, agit: this.candleAgitSm };
   }
 
-  buildTextField(text, fontFamily) {
+  buildTextField(text, fontSpec) {
     const W = this.W, H = this.H;
     const gw = Math.ceil(W / TC), gh = Math.ceil(H / TC);
     const cv = document.createElement('canvas'); cv.width = gw; cv.height = gh;
     const g = cv.getContext('2d', { willReadFrequently: true });
     g.scale(1 / TC, 1 / TC);
     g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
-    g.font = `800 200px ${fontFamily}`;
+    const fPrefix = typeof fontSpec === 'string' ? '800' : `${fontSpec.style || 'normal'} ${fontSpec.weight || '800'}`;
+    const fFamily = typeof fontSpec === 'string' ? fontSpec : fontSpec.family;
+    // autoajuste dinámico de fontSize (~78–84 % del viewport) usando ancho real de caja para fuentes anchas/cursivas
+    g.font = `${fPrefix} 200px ${fFamily}`;
     const m0 = g.measureText(text);
-    const fs = Math.min(200 * (W * 0.84) / m0.width, H * 0.36);
-    g.font = `800 ${fs}px ${fontFamily}`;
-    const asc = g.measureText(text).actualBoundingBoxAscent || fs * 0.73;
-    g.fillText(text, W / 2, H * 0.44 + asc / 2);
+    const boxW0 = (m0.actualBoundingBoxLeft !== undefined && m0.actualBoundingBoxRight !== undefined)
+      ? Math.max(m0.width, m0.actualBoundingBoxLeft + m0.actualBoundingBoxRight)
+      : m0.width;
+    let fs = Math.min(200 * (W * 0.81) / Math.max(1, boxW0), H * 0.35);
+    g.font = `${fPrefix} ${fs}px ${fFamily}`;
+    let m1 = g.measureText(text);
+    const boxW1 = (m1.actualBoundingBoxLeft !== undefined && m1.actualBoundingBoxRight !== undefined)
+      ? Math.max(m1.width, m1.actualBoundingBoxLeft + m1.actualBoundingBoxRight)
+      : m1.width;
+    if (boxW1 > W * 0.85) {
+      fs *= (W * 0.83) / boxW1;
+      g.font = `${fPrefix} ${fs}px ${fFamily}`;
+      m1 = g.measureText(text);
+    }
+    const asc = m1.actualBoundingBoxAscent || fs * 0.73;
+    const desc = m1.actualBoundingBoxDescent || 0;
+    const xShift = (m1.actualBoundingBoxLeft !== undefined && m1.actualBoundingBoxRight !== undefined)
+      ? (m1.actualBoundingBoxLeft - m1.actualBoundingBoxRight) * 0.5
+      : 0;
+    g.fillText(text, W * 0.5 + xShift, H * 0.44 + (asc - desc) * 0.5);
     const data = g.getImageData(0, 0, gw, gh).data;
     const inside = new Uint8Array(gw * gh), outside = new Uint8Array(gw * gh);
     const sx = [], sy = [];
@@ -1159,27 +1186,26 @@ export class ParticleSystem {
 
     if (cur.valid && S.LT > 30) {
       const cSp = Math.hypot(cur.vx, cur.vy);
+      const solidR = C.candleSolidRadius, draftR = C.cursorRadius; // ~32 px núcleo sólido, ~85 px brisa
       for (let k = 1; k < n - 1; k++) {
         const u = k / (n - 1);
         const yNode = S.lineY - S.ropeH + k * dy;
         const ddy = Math.abs(yNode - cur.y);
-        if (ddy > 105) continue;
-        const w = (1 - ddy / 105) ** 2;
+        if (ddy > draftR + 24) continue;
+        const w = (1 - ddy / (draftR + 24)) ** 2;
         const distX = Math.abs(cur.x - o[k]);
-        const hw = candleHalfWidth(u, S.candleWScale);
-        if (distX < hw + 22) {
-          // paso directo por la llama
-          const wp = w * Math.max(0, 1 - distX / (hw + 22));
+        if (distX < solidR + 18) {
+          const wp = w * Math.max(0, 1 - distX / (solidR + 18));
           const clampedX = Math.max(-maxX, Math.min(maxX, cur.x));
-          v[k] += cur.vx * 0.095 * wp + (clampedX - o[k]) * 10 * wp * dt;
-          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.35 + cSp / 550) * 0.95);
-        } else if (distX < 155 && cSp > 110) {
-          // corriente de aire por proximidad lateral: inclina suavemente la parte superior como una brisa fugaz
-          const proxAir = (1 - (distX - (hw + 22)) / (155 - (hw + 22)));
-          const topBias = 0.25 + 0.75 * Math.pow(u, 1.2);
+          v[k] += cur.vx * 0.09 * wp + (clampedX - o[k]) * 9 * wp * dt;
+          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.40 + cSp / 500));
+        } else if (distX < draftR + 28 && cSp > 60) {
+          // zona exterior de corriente de aire (entre solidRadius y draftRadius = 85 px)
+          const proxAir = Math.max(0, 1 - (distX - solidR) / Math.max(1, draftR + 28 - solidR));
+          const topBias = 0.25 + 0.75 * Math.pow(u, 1.15);
           const air = w * proxAir * proxAir * topBias;
-          v[k] += cur.vx * 0.075 * air;
-          e[k] = Math.min(1, e[k] + air * Math.min(1, cSp / 900) * 0.55);
+          v[k] += cur.vx * 0.11 * air;
+          e[k] = Math.min(1, e[k] + air * Math.min(1, cSp / 750) * 0.65);
         }
       }
     }
@@ -1445,6 +1471,10 @@ export class ParticleSystem {
       const dragDen = Math.max(1, rAccOuter - bh.ehVis * 1.15);
       const sxHalfW = Math.max(220, this.textHalfW * 1.15), sxHalfH = Math.max(90, this.H * 0.22);
       const tNow = this.S.time, bhTemp = this.bhTemp;
+      // parámetros del degradado térmico orgánico e irregular (sin borde circular geométrico)
+      const outerThermalR = Math.max(rInf * 0.96, rAccOuter * 2.4 + 150);
+      const innerCoreR = ehMin + 6;
+      const thermalSpan = Math.max(40, outerThermalR - innerCoreR);
 
       for (let i = 0; i < n; i++) {
         let x = px[i], y = py[i], vx = vxA[i], vy = vyA[i];
@@ -1469,21 +1499,40 @@ export class ParticleSystem {
           gAcc += (3800 + 2600 * bh.ratioSm) * (uIn * uIn * uIn + 0.45 * Math.exp(2.4 * uIn - 2.4));
         }
 
+        // perturbación radial orgánica para el campo térmico (sin límite circular geométrico sobre ALYSAURIO)
+        const angBh = Math.atan2(y - bh.y, x - bh.x);
+        const warpNorm = Math.sin(angBh * 3.0 + tNow * 1.4) * 0.55
+          + Math.cos(angBh * 5.0 - tNow * 2.1) * 0.30
+          + Math.sin(angBh * 8.0 + rnd[i] * TWO_PI) * 0.15;
+        const effDist = d + warpNorm * (outerThermalR * 0.24);
+        let hd = (outerThermalR - effDist) / thermalSpan;
+        hd = hd < 0 ? 0 : hd > 1 ? 1 : hd;
+        const heatDist = hd * hd * (3 - 2 * hd);
+
         if (!pulled[i]) {
           if (gAcc > C.bhDetachThreshold || d < ehMin + 34) {
             pulled[i] = 1; this.phase[i] = 1; this.hasTarget[i] = 0;
           } else {
             vx *= Math.exp(-12 * dt); vy *= Math.exp(-12 * dt);
             vxA[i] = vx; vyA[i] = vy;
-            // letras aún intactas conservan la interferencia cromática irregular (núcleo blanco + racimos prismáticos)
+            // letras aún intactas: interferencia prismática + rubor térmico ámbar/carmín suave e irregular por distancia
             this._textEval(x, y);
             evalHeroChaos(x, y, tNow);
             let cw = (-tSd - 2.0) / 10.5; cw = cw < 0 ? 0 : cw > 1 ? 1 : cw; cw = cw * cw * (3 - 2 * cw);
             const chroma = (0.14 + 0.56 * hcAmt) * (1 - cw) + (0.06 + 0.14 * hcAmt) * cw;
-            this.cr[i] = 0.949 + (hcR - 0.949) * chroma;
-            this.cg[i] = 0.957 + (hcG - 0.957) * chroma;
-            this.cb[i] = 0.973 + (hcB - 0.973) * chroma;
-            bhTemp[i] = 0;
+            let cr = 0.949 + (hcR - 0.949) * chroma;
+            let cg = 0.957 + (hcG - 0.957) * chroma;
+            let cb = 0.973 + (hcB - 0.973) * chroma;
+            if (heatDist > 0.004) {
+              const blushTh = heatDist * 0.44;
+              evalFire(blushTh);
+              const blushMix = Math.pow(heatDist, 1.32) * 0.72;
+              cr += (fiR - cr) * blushMix; cg += (fiG - cg) * blushMix; cb += (fiB - cb) * blushMix;
+              bhTemp[i] = blushTh * blushMix;
+            } else {
+              bhTemp[i] = 0;
+            }
+            this.cr[i] = cr; this.cg[i] = cg; this.cb[i] = cb;
             this.en[i] = Math.max(0, this.en[i] - dt * 3);
             continue;
           }
@@ -1535,13 +1584,16 @@ export class ParticleSystem {
         }
         x = Math.max(-hW + 1, Math.min(hW - 1, x)); y = Math.max(-hH + 1, Math.min(hH - 1, y));
         px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy;
-        // paleta ígnea de cuerpo negro modulada por ondas tipo Silexars (brasa → naranja/ámbar → oro → blanco-fuego)
+        // paleta ígnea de cuerpo negro con distancia perturbada orgánica (smoothstep amplio + velocidad + ondas Silexars)
         const spdNow = Math.sqrt(sp2);
-        const proxRad = Math.pow(Math.max(0, 1 - (d - ehMin) / Math.max(1, diskSpread * 1.48)), 1.25);
+        const effInnerD = d + warpNorm * (diskSpread * 0.34);
+        let pIn = (ehMin + diskSpread * 1.55 - effInnerD) / Math.max(1, diskSpread * 1.55);
+        pIn = pIn < 0 ? 0 : pIn > 1 ? 1 : pIn;
+        const proxRad = Math.pow(pIn * pIn * (3 - 2 * pIn), 1.15);
         const spdF = Math.min(1, spdNow / 2150);
         evalSilexars((x - bh.x) / 180, (y - bh.y) / 180, tNow * 1.45);
         const flickW = (sxCrest - 0.5) * 0.18;
-        let th = proxRad * 0.78 + spdF * 0.28 + flickW;
+        let th = Math.max(heatDist * 0.48, proxRad * 0.78) + spdF * 0.28 + flickW;
         th = th < 0 ? 0 : th > 1 ? 1 : th;
         bhTemp[i] = th;
         evalFire(th);
@@ -1842,25 +1894,15 @@ export class ParticleSystem {
     const aboutMaxX = 74;
     const flameBaseY = S.lineY - S.L, flameTopY = S.lineY + S.L, flameH = Math.max(10, 2 * S.L);
     const candleWScale = S.candleWScale || 1;
+    const hScale = Math.max(0.55, Math.min(1.18, flameH / 410));
+    const solidR = C.candleSolidRadius, solidR2 = solidR * solidR;
+    const draftR = C.cursorRadius, draftR2 = draftR * draftR;
     const aboutRetK = 420, aboutRetC = 2 * 1.05 * Math.sqrt(aboutRetK);
     const aboutHoldDamp = Math.exp(-11.0 * dt);
-    const ropeO = this.ropeO, ropeE = this.ropeE, snuff = this.snuff;
-    // detección de corte transversal por el cursor sobre el eje de la llama (extinción instantánea del tramo superior)
-    let cutActive = false, cutY = 0, cutDirX = 0, cutSpd = 0;
-    if (aboutOn && cur.valid && curSl > 0.8 && curSp > 55 && cur.y >= flameBaseY - 6 && cur.y <= flameTopY + 10) {
-      const uCut = Math.max(0, Math.min(1, (cur.y - flameBaseY) / flameH));
-      let rfC = uCut * (ROPE_N - 1); if (rfC > ROPE_N - 1.001) rfC = ROPE_N - 1.001;
-      const riC = rfC | 0, spCut = ropeO[riC];
-      const hwCut = candleHalfWidth(uCut, candleWScale);
-      const crossedAxis = (cur.px - spCut) * (cur.x - spCut) <= 0;
-      const inFlame = Math.abs(cur.x - spCut) < hwCut + 14;
-      if (crossedAxis || inFlame) {
-        cutActive = true; cutY = cur.y;
-        cutDirX = Math.abs(curUx) > 0.15 ? curUx : (cur.x >= spCut ? 1 : -1);
-        cutSpd = curSp;
-      }
-    }
-    const aboutTouch = aboutOn && cur.valid && curSl > 0.5 && curSp > 45;
+    const ropeO = this.ropeO, ropeE = this.ropeE, snuff = this.snuff, flameLife = this.flameLife;
+    // estado de proximidad del cursor respecto a la llama (para sombra térmica superior y corte rápido)
+    const curOverFlame = aboutOn && cur.valid && cur.y >= flameBaseY - solidR && cur.y <= flameTopY + solidR && Math.abs(cur.x) < aboutMaxX + solidR + 12;
+    const curFastSlice = curOverFlame && curSp > 140 && Math.abs(cur.x) < solidR + 36;
     const sxHalfW = Math.max(220, this.textHalfW * 1.15), sxHalfH = Math.max(90, H * 0.22);
     const bhTemp = this.bhTemp, heroCk = 1 - Math.exp(-7.5 * dt);
     const pt = this._pt;
@@ -1868,40 +1910,129 @@ export class ParticleSystem {
     for (let i = 0; i < n; i++) {
       let x = px[i], y = py[i], vx = vxA[i], vy = vyA[i];
       let ph = phase[i], waveE = 0;
-      if (emerge[i] < 1) emerge[i] = Math.min(1, emerge[i] + dt * 9.5);
+      if (emerge[i] < 1) emerge[i] = Math.min(1, emerge[i] + dt * 11.0);
 
-      // extinción ultrarrápida (95–135 ms) de partículas por encima del corte en Sección 3 → reciclaje inmediato a la base
+      // === SECCIÓN 3 (ABOUT_DIVIDER): LLAMA DE VELA CONTINUA + COLISIÓN SÓLIDA CON EL CURSOR + BRISA 85 PX ===
       if (aboutOn) {
-        if (cutActive && y > cutY - 6 && snuff[i] <= 0) {
-          snuff[i] = 1.0;
-          const gust = (170 + Math.min(cutSpd, 1400) * 0.30) * (0.72 + 0.56 * rnd[i]);
-          vx += cutDirX * gust + (rnd[i] - 0.5) * 90;
-          vy += 110 + 130 * rnd[i];
-          hasT[i] = 0; ph = 1;
+        let life = flameLife[i];
+        const uNow = Math.max(0, Math.min(1, (y - flameBaseY) / flameH));
+        let rf = uNow * (ROPE_N - 1); if (rf > ROPE_N - 1.001) rf = ROPE_N - 1.001;
+        const ri = rf | 0, rfr = rf - ri;
+        const spX = ropeO[ri] * (1 - rfr) + ropeO[ri + 1] * rfr;
+        const hwNow = candleHalfWidth(uNow, candleWScale);
+        const dxAx = x - spX, absDx = Math.abs(dxAx);
+
+        // 1) avance continuo de edad desfasada + aceleración vertical en la mitad superior (life > 0.55)
+        const baseRate = (0.78 + 0.34 * rnd[i]) / Math.max(0.50, flameH / 380);
+        const upperAccel = life > 0.55 ? (1.0 + Math.pow((life - 0.55) / 0.45, 1.35) * 2.3) : 1.0;
+        let inShadow = false;
+        if (curOverFlame) {
+          // sombra térmica directamente encima del núcleo sólido (o corte transversal rápido)
+          const aboveSolid = y > cur.y - solidR * 0.12;
+          const inCone = Math.abs(x - cur.x) < solidR * 1.32 + Math.max(0, y - cur.y) * 0.24;
+          if ((aboveSolid && inCone) || (curFastSlice && y > cur.y - 6)) inShadow = true;
         }
-        if (snuff[i] > 0) {
-          snuff[i] -= dt / (0.095 + 0.040 * rnd[i]);
-          const snDamp = Math.exp(-5.0 * dt);
-          vx *= snDamp;
-          vy = (vy + 190 * dt) * snDamp;
-          x += vx * dt; y += vy * dt;
-          if (x < -aboutMaxX) x = -aboutMaxX; else if (x > aboutMaxX) x = aboutMaxX;
-          if (snuff[i] <= 0 || y >= flameTopY) {
-            // apagada → renace inmediatamente en el bulbo base para regenerar velozmente hacia arriba
-            const uNew = Math.random() * 0.065;
-            y = flameBaseY + uNew * flameH;
-            const hw0 = candleHalfWidth(uNew, candleWScale);
-            const sp0 = ropeO[Math.min(ROPE_N - 1, (uNew * (ROPE_N - 1)) | 0)];
-            x = sp0 + (Math.random() * 2 - 1) * hw0 * 0.86;
-            vx = (Math.random() - 0.5) * 24; vy = 90 + Math.random() * 65;
-            snuff[i] = 0; ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0; emerge[i] = 0.06;
-            evalCandleColor(x, y, uNew, Math.abs(x - sp0) / Math.max(3, hw0), 0.15, t);
-            ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
-          }
-          px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = ph;
-          en[i] = Math.max(0, snuff[i] * 0.35);
+        // partículas despedidas fuera del canal central también pierden alimentación térmica y mueren rápido
+        const detached = absDx > hwNow * 1.32 + 9;
+        const starve = inShadow || detached;
+
+        life += dt * baseRate * upperAccel * (starve ? 3.8 : 1.0);
+        if (starve) {
+          snuff[i] = Math.min(1, snuff[i] + dt * (8.2 + 5.2 * rnd[i])); // extinción completa en 75–125 ms
+        } else if (snuff[i] > 0) {
+          snuff[i] = Math.min(1, snuff[i] + dt * 9.5);
+        }
+
+        // 2) reciclaje inmediato en el pabilo (flameBaseY) en el mismo fotograma → flujo continuo sin olas ni huecos
+        if (life >= 1.0 || snuff[i] >= 1.0 || y >= flameTopY) {
+          const lNew = Math.random() * 0.04;
+          const u0 = lNew * 0.55;
+          y = flameBaseY + u0 * flameH;
+          const hw0 = candleHalfWidth(u0, candleWScale);
+          const sp0 = ropeO[0];
+          x = sp0 + (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw0 * 0.84;
+          vx = (Math.random() - 0.5) * 26;
+          vy = (255 + 95 * rnd[i]) * hScale;
+          flameLife[i] = lNew; snuff[i] = 0; emerge[i] = 0.08;
+          ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0;
+          evalCandleColor(x, y, u0, Math.abs(x - sp0) / Math.max(3, hw0), 0.08, t);
+          ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
+          px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = 0; en[i] = 0.08;
           continue;
         }
+
+        // 3) física de llama ágil: convección veloz + aceleración superior + contención en lágrima
+        const vUp = (265 + 145 * Math.pow(uNow, 1.30) + (life > 0.55 ? 210 * (life - 0.55) : 0)) * hScale * (0.85 + 0.30 * rnd[i]);
+        let axC = Math.sin(t * 4.8 - uNow * 8.5 + rnd[i] * 6.28) * (14 + 78 * uNow * uNow);
+        let ayC = (vUp - vy) * (starve ? 3.2 : 8.8) + (starve ? 190 : 0);
+        if (!starve) {
+          if (absDx > hwNow) axC -= (dxAx > 0 ? 1 : -1) * (absDx - hwNow) * 290;
+          else axC -= dxAx * (13 + 42 * uNow * uNow);
+        }
+
+        // 4) zona exterior de corriente de aire (entre solidRadius ~32 px y draftRadius ~85 px)
+        let agitLocal = ropeE[ri];
+        if (cur.valid) {
+          const cdx = x - cur.x, cdy = y - cur.y, cd2 = cdx * cdx + cdy * cdy;
+          if (cd2 >= solidR2 && cd2 < draftR2 && curSp > 40) {
+            const cd = Math.sqrt(cd2);
+            const dw = 1 - (cd - solidR) / Math.max(1, draftR - solidR);
+            const draftF = dw * dw * (0.35 + 0.65 * uNow);
+            axC += cur.vx * 2.1 * draftF;
+            ayC += cur.vy * 0.45 * draftF;
+            agitLocal = Math.max(agitLocal, draftF * Math.min(1, curSp / 700));
+          }
+        }
+
+        vx = (vx + axC * dt) * aboutHoldDamp;
+        vy = (vy + ayC * dt) * Math.exp(-3.0 * dt);
+        x += vx * dt; y += vy * dt;
+
+        // 5) núcleo sólido impenetrable (solidRadius ~32 px): aplastamiento en techo + flujo envolvente (stagnation flow)
+        if (cur.valid) {
+          const cdx = x - cur.x, cdy = y - cur.y, cd2 = cdx * cdx + cdy * cdy;
+          if (cd2 < solidR2) {
+            const cd = Math.sqrt(cd2);
+            const cnx = cd > 1e-4 ? cdx / cd : (rnd[i] < 0.5 ? -1 : 1);
+            const cny = cd > 1e-4 ? cdy / cd : -1;
+            // proyecta estrictamente fuera del círculo sólido (ninguna partícula atraviesa el dedo/objeto)
+            x = cur.x + cnx * (solidR + 0.8);
+            y = cur.y + cny * (solidR + 0.8);
+            const vn = vx * cnx + vy * cny;
+            if (vn < 0) { vx -= cnx * vn; vy -= cny * vn; }
+            // al chocar contra la mitad inferior, redirige impulso tangencialmente bordeando la curvatura a izq/der
+            if (cny < 0.35) {
+              const side = (cnx + (rnd[i] - 0.5) * 0.14) >= 0 ? 1 : -1;
+              const txC = -cny * side, tyC = cnx * side;
+              const flowMag = Math.max(210, Math.abs(vn) * 1.15 + 135);
+              vx += txC * flowMag * 0.58 + cur.vx * 0.25;
+              vy += tyC * flowMag * 0.42;
+            } else {
+              vx += cur.vx * 0.30;
+            }
+            heat[i] = 0.88;
+            agitLocal = 1.0;
+          }
+        }
+
+        // límites seguros: anclada sobre SCROLL ↑ y jamás invade los textos laterales («Sobre mí» / «Contacto»)
+        if (x < -aboutMaxX) { x = -aboutMaxX; vx = Math.abs(vx) * 0.2; }
+        else if (x > aboutMaxX) { x = aboutMaxX; vx = -Math.abs(vx) * 0.2; }
+        if (y < flameBaseY - 2) { y = flameBaseY - 2; if (vy < 140) vy = 140 + 40 * rnd[i]; }
+
+        // coloración caótica cálido/fría conservada intacta
+        const uPost = Math.max(0, Math.min(1, (y - flameBaseY) / flameH));
+        const hwPost = candleHalfWidth(uPost, candleWScale);
+        const distFrac = Math.min(1.25, Math.abs(x - spX) / Math.max(3, hwPost));
+        const agit = Math.min(1, Math.max(agitLocal, Math.min(1, Math.hypot(vx, vy) / 640) * 0.75, heat[i] * 0.8));
+        evalCandleColor(x, y, uPost, distFrac, agit, t);
+        ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
+
+        if (heat[i] > 0) heat[i] = Math.max(0, heat[i] - dt * 3.2);
+        flameLife[i] = life;
+        px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = 0;
+        en[i] = Math.min(1, Math.max(heat[i], agit * 0.46) * (1 - snuff[i] * 0.65));
+        continue;
       } else if (snuff[i] > 0) {
         snuff[i] = 0;
       }
@@ -1935,21 +2066,6 @@ export class ParticleSystem {
           vx += curUx * mag + (rnd[i] - 0.5) * mag * 0.22;
           vy += curUy * mag + (Math.random() - 0.5) * mag * 0.22;
           ph = 1; t1[i] = 0; arrived[i] = 0;
-        }
-      }
-
-      // 2b) perturbación térmica en la zona inferior o cercana al paso del cursor en ABOUT_DIVIDER
-      if (aboutTouch && (!cutActive || y <= cutY)) {
-        const l = ((x - cur.px) * curSx + (y - cur.py) * curSy) / curSl2, s = l < 0 ? 0 : l > 1 ? 1 : l;
-        const dx = x - (cur.px + curSx * s), dy = y - (cur.py + curSy * s), d2 = dx * dx + dy * dy;
-        const cR = 58, cR2 = cR * cR;
-        if (d2 < cR2) {
-          const d = Math.sqrt(d2) + 1e-4, f = 1 - d / cR, f2 = f * f;
-          const mag = Math.min(curSp, 1600) * 0.24 * f2;
-          const upKick = (210 + Math.min(curSp, 1400) * 0.30) * f2 * (0.7 + 0.6 * rnd[i]);
-          vx += curUx * mag * 0.58 + (dx / d) * mag * 0.24 + (rnd[i] - 0.5) * 75 * f2;
-          vy += upKick + Math.max(0, curUy) * mag * 0.35;
-          ph = 1; t1[i] = 0; arrived[i] = 0; hasT[i] = 0; heat[i] = Math.max(heat[i], 0.85 * f);
         }
       }
 
@@ -2392,7 +2508,7 @@ export class ParticleSystem {
     const puffSpan = Math.max(0.2, C.smokeMaxSplatRadius - 1.0);
     const aboutSplat = S.mode === 1 && !S.ringActive && !S.isDetail && S.L > 2 && !this.gal.active;
     const flameBaseY = S.lineY - S.L, flameH = Math.max(10, 2 * S.L);
-    const snuff = this.snuff;
+    const snuff = this.snuff, flameLife = this.flameLife;
     const s3 = S.s3Progress !== undefined ? S.s3Progress : 1;
     const flickVivid = aboutSplat ? (1.0 + 0.55 * (1 - s3)) : 1.0;
 
@@ -2404,18 +2520,20 @@ export class ParticleSystem {
       let emW = emerge[i];
       if (aboutSplat) {
         if (snuff[i] > 0) {
-          // extinción ultrarrápida en chispas tenues (. :) tras el corte del cursor
-          emW *= snuff[i] * snuff[i];
+          // extinción ultrarrápida (75–125 ms) en chispas tenues (. :) en la sombra térmica o desprendidas
+          const rem = 1 - snuff[i];
+          emW *= rem * rem;
           if (emW < 0.01) continue;
-        } else {
-          // desvanecimiento suave en el tramo superior (u > 0.85 → 1.0) antes de reciclarse a la base
-          const uP = (py[i] - flameBaseY) / flameH;
-          if (uP >= 1.0) continue;
-          if (uP > 0.85) {
-            const ft = (1.0 - uP) / 0.15;
-            emW *= ft * ft * (3 - 2 * ft);
-            if (emW < 0.01) continue;
-          }
+        }
+        // desvanecimiento limpio al completar vida (life > 0.80 → 1.0) o en la punta superior (u > 0.84 → 1.0)
+        const lf = flameLife[i];
+        const uP = (py[i] - flameBaseY) / flameH;
+        const topMetric = lf > uP ? lf : uP;
+        if (topMetric >= 1.0) continue;
+        if (topMetric > 0.82) {
+          const ft = (1.0 - topMetric) / 0.18;
+          emW *= ft * ft * (3 - 2 * ft);
+          if (emW < 0.01) continue;
         }
       }
       if (pf <= 0.05) {

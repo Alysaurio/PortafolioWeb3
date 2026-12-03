@@ -7,6 +7,14 @@ import { VideoManager } from './videoManager.js';
 
 /* ===================== CONFIGURACIÓN EDITABLE ===================== */
 const CONTACT_EMAIL = 'javier.quispe.b@tecsup.edu.pe';
+// Repertorio cíclico exclusivo del título ASCII ALYSAURIO (el resto de la UI conserva siempre JetBrains Mono)
+const HERO_FONTS = [
+  { style: 'normal', weight: '800', family: '"JetBrains Mono","Space Mono",monospace' },
+  { style: 'normal', weight: '700', family: '"Silkscreen","JetBrains Mono",monospace' },
+  { style: 'normal', weight: '800', family: '"Orbitron","JetBrains Mono",sans-serif' },
+  { style: 'normal', weight: '800', family: '"Syne","JetBrains Mono",sans-serif' },
+  { style: 'italic', weight: '700', family: '"Chakra Petch","JetBrains Mono",sans-serif' },
+];
 const BASE_BG = [0x0A / 255, 0x0B / 255, 0x0E / 255];
 const CLIP_LEN = 3.5, CROSSFADE = 0.8;       // clips del hero
 const HERO_EXIT = 0.18, HERO_ENTER = 0.12;   // umbral de scroll (fracción de viewport)
@@ -55,11 +63,19 @@ async function boot() {
   const gl2 = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
   if (!gl2) { fatal('Este portafolio necesita WebGL2.'); return; }
   const FONT = '"JetBrains Mono","Space Mono",monospace';
-  try { await Promise.race([Promise.all([document.fonts.load(`800 64px ${FONT}`), document.fonts.load(`700 32px ${FONT}`)]), new Promise(r => setTimeout(r, 2500))]); } catch (e) { /* fallback */ }
-  start(projects, canvas, gl2, FONT);
+  try {
+    await Promise.race([
+      Promise.all([
+        document.fonts.load(`700 32px ${FONT}`),
+        ...HERO_FONTS.map(f => document.fonts.load(`${f.style} ${f.weight} 64px ${f.family}`)),
+      ]),
+      new Promise(r => setTimeout(r, 2500)),
+    ]);
+  } catch (e) { /* fallback */ }
+  start(projects, canvas, gl2);
 }
 
-function start(projects, canvas, gl2, FONT) {
+function start(projects, canvas, gl2) {
   const N = projects.length;
   const SEG = (Math.PI * 2) / N;
   const BORDER_DEAD_RAD = 3.5 * Math.PI / 180;         // ±3.5° exclusiva para la delgada frontera divisoria
@@ -134,9 +150,11 @@ function start(projects, canvas, gl2, FONT) {
   let focusId = -1, bgFrom = 0, bgTo = 0, bgT = 1, lastShown = 0;
   let curBgA = 0, curBgB = 0, curBgMix = 0;
 
-  // estado del agujero negro en HERO_TEXT
+  // estado del agujero negro en HERO_TEXT y mutación tipográfica exclusiva tras absorción total del fondo
   let bhMode = 'idle';          // 'idle' | 'active' | 'restoring'
   let bhBgCaptured = false, bhDomCaptured = false;
+  let blackHoleConsumedBackground = false;
+  let heroFontIndex = 0;
   let bhBgLive = 1;             // 1 → fondo vivo normal, 0 → vacío #000000 al sustituirse por partículas 1:1
   let bhDomAlpha = 1;           // opacidad multiplicativa de #hero-sub y #scroll-hint
 
@@ -229,7 +247,7 @@ function start(projects, canvas, gl2, FONT) {
     R = R_base * (1 - 0.50 * chargeSm);
     bgMat.uniforms.uRes.value.set(W, H);
     ps.resize(W, H, dpr);
-    ps.buildTextField('ALYSAURIO', FONT);
+    ps.buildTextField('ALYSAURIO', HERO_FONTS[heroFontIndex]);
     updateAboutBounds();
     previewEl.dataset.id = ''; textPosInit = false;
     onScroll();
@@ -347,6 +365,12 @@ function start(projects, canvas, gl2, FONT) {
   function releaseBlackHole() {
     if (bhMode !== 'active') return;
     bhMode = 'restoring';
+    // mutación tipográfica cíclica de ALYSAURIO únicamente si el agujero negro consumió el fondo ASCII completo
+    if (blackHoleConsumedBackground) {
+      blackHoleConsumedBackground = false;
+      heroFontIndex = (heroFontIndex + 1) % HERO_FONTS.length;
+      ps.buildTextField('ALYSAURIO', HERO_FONTS[heroFontIndex]);
+    }
     ps.releaseBlackHole();
   }
 
@@ -366,7 +390,7 @@ function start(projects, canvas, gl2, FONT) {
     if (state === STATE.HERO_TEXT && scrollP < 0.08 && bhMode === 'idle') {
       if (e.target && e.target.closest && e.target.closest('a,button')) return;
       cur.x = e.clientX - W / 2; cur.y = H / 2 - e.clientY; cur.sx = e.clientX; cur.sy = e.clientY; cur.valid = true;
-      bhMode = 'active'; bhBgCaptured = false; bhDomCaptured = false; bhBgLive = 1;
+      bhMode = 'active'; bhBgCaptured = false; bhDomCaptured = false; blackHoleConsumedBackground = false; bhBgLive = 1;
       bodyEl.classList.add('bh-active');
       ps.startBlackHole(cur.x, cur.y);
     }
@@ -724,6 +748,7 @@ function start(projects, canvas, gl2, FONT) {
       }
       if (!bhBgCaptured && bhs.ratio >= 0.55) {
         bhBgCaptured = true;
+        blackHoleConsumedBackground = true;
         spawnHeroBgReplicas();
       }
     } else if (bhMode === 'restoring') {
