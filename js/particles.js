@@ -21,7 +21,7 @@ export const PHYSICS_CONFIG = {
   ringColorMode: 'vibrantAccent',    // calibración cromática del aro: 'vibrantAccent' | 'complementary'
   magneticBrake: 0.20,               // 20 % — leve rebote elástico en el Aro y Hero
   cursorRadius: 85,                  // px, radio base restaurado (sin «arito» activo) y radio de brisa en Sección 3
-  candleSolidRadius: 32,             // px, núcleo sólido impenetrable del cursor sobre la llama de vela (Sección 3)
+  candleSolidRadius: 30,             // px, núcleo sólido impenetrable del cursor sobre la llama de vela (28–32 px)
   xsphCohesion: 0.30,                // arrastre de vecinas (XSPH)
   dispersionDrag: 0.94,              // fricción atmosférica progresiva en Fase 1 (0.935–0.945)
   smokeCurlStrength: 340,            // px/s², turbulencia curl-noise 2D tipo aro de humo
@@ -171,18 +171,13 @@ function evalRectWaves(u, t) {
   wCol = Math.min(1.4, fwd * bwd * 2.9);
 }
 
-/* ---------- Envolvente volumétrica de llama de vela: bulbo lleno en la base (u ≈ 0.16) → punta fina (u → 1) ---------- */
+/* ---------- Envolvente de vela real: cuerpo lleno en el bulbo inferior (u ≈ 0.16) y afilado cóncavo en aguja (u → 1) ---------- */
 function candleHalfWidth(u, wScale = 1) {
   u = u < 0 ? 0 : u > 1 ? 1 : u;
-  let hw;
-  if (u <= 0.16) {
-    const s = u / 0.16;
-    hw = 30.0 * (0.26 + 0.74 * Math.pow(Math.sin(s * HALF_PI), 0.65));
-  } else {
-    const q = (u - 0.16) / 0.84;
-    hw = 3.2 + 26.8 * Math.pow(1 - q, 1.38);
-  }
-  return hw * wScale;
+  const p = u < 0.16
+    ? Math.pow(u / 0.16, 0.55)
+    : Math.pow(1.0 - (u - 0.16) / 0.84, 1.85);
+  return 28.0 * p * wScale;
 }
 
 /* ------------------------- SDF de la escena ------------------------- */
@@ -587,9 +582,13 @@ export class ParticleSystem {
     // linterna óptica suave en HERO_TEXT (sin deformación) y telemetría ambiental de la llama en Sección 3
     this.heroLitX = 0; this.heroLitY = 0; this.heroLitAmt = 0;
     this.candleGlowX = 0; this.candleAgitSm = 0;
-    // flujo continuo (flameLife), extinción en sombra térmica (snuff) y coreografía galáctica en «S» (S3 ↔ S2)
+    // emisor de caudal constante (flameAlive/emitAcc), flujo envolvente (flameDeflect/flameSide) y espiral «S»
     this.flameLife = new Float32Array(n);
+    this.flameAlive = new Uint8Array(n).fill(1);
+    this.flameDeflect = new Float32Array(n);
+    this.flameSide = new Int8Array(n);
     this.snuff = new Float32Array(n);
+    this.emitAcc = 0;
     for (let i = 0; i < n; i++) this.flameLife[i] = Math.random();
     this.gx0 = new Float32Array(n); this.gy0 = new Float32Array(n);
     this.galArm = new Uint8Array(n); this.galS = new Float32Array(n);
@@ -775,7 +774,7 @@ export class ParticleSystem {
   /** Distribuye objetivos iniciales sesgados hacia el bulbo inferior (u = t^1.55 → ~64 % en la mitad inferior). */
   distributeCandle(halfL, midY, wScale = 1) {
     const n = this.n, flameBaseY = midY - halfL, flameH = Math.max(10, 2 * halfL);
-    this.snuff.fill(0);
+    this.snuff.fill(0); this.flameAlive.fill(1); this.flameDeflect.fill(0); this.flameSide.fill(0); this.emitAcc = 0;
     for (let i = 0; i < n; i++) {
       const tNorm = (i + Math.random()) / n;
       const u = Math.pow(tNorm, 1.55);
@@ -783,7 +782,7 @@ export class ParticleSystem {
       const rLat = (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw * 0.92;
       this.tx[i] = rLat;
       this.ty[i] = flameBaseY + u * flameH;
-      this.flameLife[i] = u;
+      this.flameLife[i] = u * 0.96;
       this.hasTarget[i] = 1;
       this.phase[i] = 3;
       this.arrived[i] = 0;
@@ -798,7 +797,8 @@ export class ParticleSystem {
     const n = this.n, g = this.gal;
     g.active = true; g.dir = dir; g.p = 0; g.dur = 0.84;
     g.R = R; g.rb = rb; g.baseY = baseY; g.flameH = Math.max(60, flameH); g.wScale = wScale;
-    this.snuff.fill(0); this.puff.fill(0); this.clusterFlight.fill(0); this.hasTarget.fill(0);
+    this.snuff.fill(0); this.flameAlive.fill(1); this.flameDeflect.fill(0); this.flameSide.fill(0); this.emitAcc = 0;
+    this.puff.fill(0); this.clusterFlight.fill(0); this.hasTarget.fill(0);
     this.gapAge.fill(0); this.spawnAcc.fill(0);
     if (dir < 0) { this.ropeO.fill(0); this.ropeV.fill(0); this.ropeE.fill(0); }
 
@@ -967,8 +967,8 @@ export class ParticleSystem {
         if (g.dir > 0) { vxA[i] *= 0.15; vyA[i] *= 0.15; }
         else {
           this.flameLife[i] = Math.min(0.95, Math.max(0.01, fU[i]));
-          this.snuff[i] = 0;
-          vxA[i] *= 0.25; vyA[i] = 220 + 110 * this.rnd[i];
+          this.flameAlive[i] = 1; this.flameDeflect[i] = 0; this.flameSide[i] = 0; this.snuff[i] = 0;
+          vxA[i] *= 0.25; vyA[i] = Math.max(180, g.flameH * 1.25) * (0.85 + 0.30 * this.rnd[i]);
         }
       }
       if (g.dir > 0) S.L = 0;
@@ -1186,23 +1186,25 @@ export class ParticleSystem {
 
     if (cur.valid && S.LT > 30) {
       const cSp = Math.hypot(cur.vx, cur.vy);
-      const solidR = C.candleSolidRadius, draftR = C.cursorRadius; // ~32 px núcleo sólido, ~85 px brisa
+      const solidR = C.candleSolidRadius, draftR = C.cursorRadius; // ~30 px núcleo sólido, ~85 px brisa
       for (let k = 1; k < n - 1; k++) {
         const u = k / (n - 1);
         const yNode = S.lineY - S.ropeH + k * dy;
         const ddy = Math.abs(yNode - cur.y);
         if (ddy > draftR + 24) continue;
-        const w = (1 - ddy / (draftR + 24)) ** 2;
         const distX = Math.abs(cur.x - o[k]);
+        // protección estricta de la zona del pabilo (u < 0.14): solo perturbable por contacto sólido directo
+        if (u < 0.14 && Math.hypot(cur.x - o[k], cur.y - yNode) >= solidR) continue;
+        const w = (1 - ddy / (draftR + 24)) ** 2;
         if (distX < solidR + 18) {
           const wp = w * Math.max(0, 1 - distX / (solidR + 18));
-          const clampedX = Math.max(-maxX, Math.min(maxX, cur.x));
-          v[k] += cur.vx * 0.09 * wp + (clampedX - o[k]) * 9 * wp * dt;
-          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.40 + cSp / 500));
-        } else if (distX < draftR + 28 && cSp > 60) {
-          // zona exterior de corriente de aire (entre solidRadius y draftRadius = 85 px)
-          const proxAir = Math.max(0, 1 - (distX - solidR) / Math.max(1, draftR + 28 - solidR));
-          const topBias = 0.25 + 0.75 * Math.pow(u, 1.15);
+          const pushAway = Math.abs(cur.x - o[k]) < solidR * 1.1 ? (o[k] >= cur.x ? 1 : -1) * 14 * wp : 0;
+          v[k] += (cur.vx * 0.08 * wp + pushAway);
+          e[k] = Math.min(1, e[k] + wp * Math.min(1, 0.42 + cSp / 500));
+        } else if (distX < draftR + 24 && cSp > 55) {
+          // corriente de aire exterior (entre solidRadius y draftRadius = 85 px)
+          const proxAir = Math.max(0, 1 - (distX - solidR) / Math.max(1, draftR + 24 - solidR));
+          const topBias = 0.28 + 0.72 * Math.pow(u, 1.15);
           const air = w * proxAir * proxAir * topBias;
           v[k] += cur.vx * 0.11 * air;
           e[k] = Math.min(1, e[k] + air * Math.min(1, cSp / 750) * 0.65);
@@ -1894,15 +1896,42 @@ export class ParticleSystem {
     const aboutMaxX = 74;
     const flameBaseY = S.lineY - S.L, flameTopY = S.lineY + S.L, flameH = Math.max(10, 2 * S.L);
     const candleWScale = S.candleWScale || 1;
-    const hScale = Math.max(0.55, Math.min(1.18, flameH / 410));
     const solidR = C.candleSolidRadius, solidR2 = solidR * solidR;
+    const flowR = solidR * 1.45, flowR2 = flowR * flowR;
     const draftR = C.cursorRadius, draftR2 = draftR * draftR;
-    const aboutRetK = 420, aboutRetC = 2 * 1.05 * Math.sqrt(aboutRetK);
-    const aboutHoldDamp = Math.exp(-11.0 * dt);
-    const ropeO = this.ropeO, ropeE = this.ropeE, snuff = this.snuff, flameLife = this.flameLife;
-    // estado de proximidad del cursor respecto a la llama (para sombra térmica superior y corte rápido)
-    const curOverFlame = aboutOn && cur.valid && cur.y >= flameBaseY - solidR && cur.y <= flameTopY + solidR && Math.abs(cur.x) < aboutMaxX + solidR + 12;
-    const curFastSlice = curOverFlame && curSp > 140 && Math.abs(cur.x) < solidR + 36;
+    const aboutHoldDamp = Math.exp(-11.5 * dt);
+    const ropeO = this.ropeO, ropeE = this.ropeE, snuff = this.snuff;
+    const flameLife = this.flameLife, flameAlive = this.flameAlive;
+    const flameDeflect = this.flameDeflect, flameSide = this.flameSide;
+    // calibración física directa en función de flameH: las partículas recorren el 100 % de la altura objetivo
+    const baseUpSpeed = flameH * 1.35;
+    const avgLifeSec = 0.86;
+    const baseLifeRate = 1.0 / avgLifeSec;
+    // alineación horizontal del cursor respecto al eje central de la llama (centerAlign ∈ [0, 1])
+    let curInCandleZone = false, centerAlign = 0, curAxisX = 0, extraReach = flameH;
+    let fastSweepHit = false;
+    if (aboutOn && cur.valid && cur.y >= flameBaseY - solidR && cur.y <= flameTopY + solidR * 1.5) {
+      const uCur = Math.max(0, Math.min(1, (cur.y - flameBaseY) / flameH));
+      let rfCur = uCur * (ROPE_N - 1); if (rfCur > ROPE_N - 1.001) rfCur = ROPE_N - 1.001;
+      curAxisX = ropeO[rfCur | 0];
+      const dxAxisCur = Math.abs(cur.x - curAxisX);
+      if (dxAxisCur < solidR * 2.1 + 24) {
+        curInCandleZone = true;
+        centerAlign = Math.max(0, Math.min(1, 1.0 - dxAxisCur / (solidR * 1.35)));
+        // rozando de costado (centerAlign ≈ 0) conserva casi toda la altura; centrado (centerAlign → 1) acorta lenguas sobre el cursor
+        extraReach = flameH * (0.86 - 0.68 * Math.pow(centerAlign, 1.15));
+        if (curSp >= 220 && dxAxisCur < solidR * 1.45 + 14) fastSweepHit = true;
+      }
+    }
+    // emisor de caudal constante en el pabilo (desacoplado de extinciones en lote → cero huecos ni cortes en la base)
+    let emitBudget = 0;
+    if (aboutOn) {
+      this.emitAcc = Math.min(n * 0.25, this.emitAcc + (n / avgLifeSec) * dt);
+      emitBudget = this.emitAcc | 0;
+      this.emitAcc -= emitBudget;
+    }
+    let emittedNow = 0;
+    const emitTotalRef = Math.max(1, emitBudget);
     const sxHalfW = Math.max(220, this.textHalfW * 1.15), sxHalfH = Math.max(90, H * 0.22);
     const bhTemp = this.bhTemp, heroCk = 1 - Math.exp(-7.5 * dt);
     const pt = this._pt;
@@ -1912,8 +1941,32 @@ export class ParticleSystem {
       let ph = phase[i], waveE = 0;
       if (emerge[i] < 1) emerge[i] = Math.min(1, emerge[i] + dt * 11.0);
 
-      // === SECCIÓN 3 (ABOUT_DIVIDER): LLAMA DE VELA CONTINUA + COLISIÓN SÓLIDA CON EL CURSOR + BRISA 85 PX ===
+      // === SECCIÓN 3 (ABOUT_DIVIDER): LLAMA AFILADA + CAUDAL CONSTANTE EN PABILO + FLUJO ENVOLVENTE AERODINÁMICO ===
       if (aboutOn) {
+        // 1) partículas en reserva salen a caudal constante desde flameBaseY con sub-escalonamiento vertical (cero franjas)
+        if (!flameAlive[i]) {
+          if (emittedNow < emitBudget) {
+            const subT = (emittedNow + Math.random()) / emitTotalRef;
+            emittedNow++;
+            const vInit = baseUpSpeed * (0.86 + 0.28 * rnd[i]);
+            y = flameBaseY + subT * vInit * dt;
+            const u0 = Math.max(0.005, Math.min(0.08, (y - flameBaseY) / flameH));
+            const hw0 = candleHalfWidth(Math.max(0.03, u0), candleWScale);
+            const sp0 = ropeO[0];
+            x = sp0 + (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw0 * 0.85;
+            vx = (Math.random() - 0.5) * 24;
+            vy = vInit;
+            flameAlive[i] = 1; flameLife[i] = u0 * 0.5; snuff[i] = 0;
+            flameDeflect[i] = 0; flameSide[i] = 0;
+            emerge[i] = 0.14 + 0.35 * subT;
+            ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0;
+            evalCandleColor(x, y, u0, Math.abs(x - sp0) / Math.max(3, hw0), 0.08, t);
+            ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
+            px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = 0; en[i] = 0.08;
+          }
+          continue;
+        }
+
         let life = flameLife[i];
         const uNow = Math.max(0, Math.min(1, (y - flameBaseY) / flameH));
         let rf = uNow * (ROPE_N - 1); if (rf > ROPE_N - 1.001) rf = ROPE_N - 1.001;
@@ -1921,120 +1974,136 @@ export class ParticleSystem {
         const spX = ropeO[ri] * (1 - rfr) + ropeO[ri + 1] * rfr;
         const hwNow = candleHalfWidth(uNow, candleWScale);
         const dxAx = x - spX, absDx = Math.abs(dxAx);
+        let defl = flameDeflect[i], fSide = flameSide[i];
 
-        // 1) avance continuo de edad desfasada + aceleración vertical en la mitad superior (life > 0.55)
-        const baseRate = (0.78 + 0.34 * rnd[i]) / Math.max(0.50, flameH / 380);
-        const upperAccel = life > 0.55 ? (1.0 + Math.pow((life - 0.55) / 0.45, 1.35) * 2.3) : 1.0;
-        let inShadow = false;
-        if (curOverFlame) {
-          // sombra térmica directamente encima del núcleo sólido (o corte transversal rápido)
-          const aboveSolid = y > cur.y - solidR * 0.12;
-          const inCone = Math.abs(x - cur.x) < solidR * 1.32 + Math.max(0, y - cur.y) * 0.24;
-          if ((aboveSolid && inCone) || (curFastSlice && y > cur.y - 6)) inShadow = true;
-        }
-        // partículas despedidas fuera del canal central también pierden alimentación térmica y mueren rápido
-        const detached = absDx > hwNow * 1.32 + 9;
-        const starve = inShadow || detached;
+        // 2) velocidad ascendente ligada a flameH (recorre 100 % de la altura hasta primera línea de «Sobre mí»)
+        const vUp = baseUpSpeed * (0.86 + 0.56 * Math.pow(uNow, 1.35)) * (0.86 + 0.28 * rnd[i]);
+        let axC = Math.sin(t * 5.2 - uNow * 9.0 + rnd[i] * 6.28) * (10 + 58 * uNow * uNow) * (1 - 0.45 * uNow);
+        let ayC = (vUp - vy) * 8.2;
 
-        life += dt * baseRate * upperAccel * (starve ? 3.8 : 1.0);
-        if (starve) {
-          snuff[i] = Math.min(1, snuff[i] + dt * (8.2 + 5.2 * rnd[i])); // extinción completa en 75–125 ms
-        } else if (snuff[i] > 0) {
-          snuff[i] = Math.min(1, snuff[i] + dt * 9.5);
-        }
-
-        // 2) reciclaje inmediato en el pabilo (flameBaseY) en el mismo fotograma → flujo continuo sin olas ni huecos
-        if (life >= 1.0 || snuff[i] >= 1.0 || y >= flameTopY) {
-          const lNew = Math.random() * 0.04;
-          const u0 = lNew * 0.55;
-          y = flameBaseY + u0 * flameH;
-          const hw0 = candleHalfWidth(u0, candleWScale);
-          const sp0 = ropeO[0];
-          x = sp0 + (Math.random() * 2 - 1) * Math.sqrt(Math.random()) * hw0 * 0.84;
-          vx = (Math.random() - 0.5) * 26;
-          vy = (255 + 95 * rnd[i]) * hScale;
-          flameLife[i] = lNew; snuff[i] = 0; emerge[i] = 0.08;
-          ph = 0; arrived[i] = 1; hasT[i] = 0; heat[i] = 0; puff[i] = 0;
-          evalCandleColor(x, y, u0, Math.abs(x - sp0) / Math.max(3, hw0), 0.08, t);
-          ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
-          px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = 0; en[i] = 0.08;
-          continue;
+        // convergencia lateral ceñida hacia la aguja afilada en la punta (más fuerte conforme sube u)
+        const tipPinch = 1.0 + 4.8 * uNow * uNow;
+        if (defl > 0.05 && cur.valid && y > cur.y) {
+          // lenguas desviadas por encima del ecuador del cursor: succión de estela + afilado obligado hacia punta fina
+          const overY = y - cur.y;
+          const overU = Math.max(0, Math.min(1, overY / Math.max(26, extraReach)));
+          // la lengua converge suavemente hacia el eje original mientras su ancho se estrecha a aguja
+          const tongueAnchorX = spX + fSide * solidR * (0.92 - 0.52 * overU) * (0.55 + 0.45 * centerAlign);
+          const tongueHW = Math.max(1.2, (solidR * 0.44) * Math.pow(1 - overU, 1.75));
+          const dxT = x - tongueAnchorX, absDxT = Math.abs(dxT);
+          if (absDxT > tongueHW) axC -= (dxT > 0 ? 1 : -1) * (absDxT - tongueHW) * (340 + 260 * overU);
+          else axC -= dxT * (28 + 85 * overU);
+          // acorta suavemente el alcance vertical por encima del cursor según centerAlign
+          if (overU > 0.52) {
+            snuff[i] = Math.max(snuff[i], (overU - 0.52) / 0.48);
+            life += dt * baseLifeRate * 2.2;
+          }
+          if (overU >= 0.99) life = 1.05;
+        } else {
+          if (absDx > hwNow) axC -= (dxAx > 0 ? 1 : -1) * (absDx - hwNow) * (270 + 180 * uNow);
+          else axC -= dxAx * (14 * tipPinch);
         }
 
-        // 3) física de llama ágil: convección veloz + aceleración superior + contención en lágrima
-        const vUp = (265 + 145 * Math.pow(uNow, 1.30) + (life > 0.55 ? 210 * (life - 0.55) : 0)) * hScale * (0.85 + 0.30 * rnd[i]);
-        let axC = Math.sin(t * 4.8 - uNow * 8.5 + rnd[i] * 6.28) * (14 + 78 * uNow * uNow);
-        let ayC = (vUp - vy) * (starve ? 3.2 : 8.8) + (starve ? 190 : 0);
-        if (!starve) {
-          if (absDx > hwNow) axC -= (dxAx > 0 ? 1 : -1) * (absDx - hwNow) * 290;
-          else axC -= dxAx * (13 + 42 * uNow * uNow);
-        }
-
-        // 4) zona exterior de corriente de aire (entre solidRadius ~32 px y draftRadius ~85 px)
+        // 3) interacción con el cursor en dos radios concéntricos (protegiendo estrictamente el pabilo u < 0.14)
         let agitLocal = ropeE[ri];
+        let fastDetached = false;
         if (cur.valid) {
           const cdx = x - cur.x, cdy = y - cur.y, cd2 = cdx * cdx + cdy * cdy;
-          if (cd2 >= solidR2 && cd2 < draftR2 && curSp > 40) {
+          const baseProtected = uNow < 0.14;
+          if (cd2 < flowR2) {
+            // capa límite aerodinámica (solidR * 1.45): desvío suave rodeando los flancos sin matar la partícula
+            const cd = Math.sqrt(cd2);
+            const cnx = cd > 1e-4 ? cdx / cd : (x >= cur.x ? 1 : -1);
+            const cny = cd > 1e-4 ? cdy / cd : -1;
+            const nearW = 1 - Math.max(0, cd - solidR) / Math.max(1, flowR - solidR);
+            // elige flanco: rozando de costado rodea ese único flanco; centrado divide limpiamente izq/der
+            let side = fSide;
+            if (!side) {
+              if (centerAlign < 0.42) side = curAxisX >= cur.x ? 1 : -1;
+              else side = (cnx + (rnd[i] - 0.5) * 0.12) >= 0 ? 1 : -1;
+            }
+            // fuerza tangencial ascendente rodeando el círculo
+            const txC = -cny * side, tyC = cnx * side;
+            const glide = (180 + baseUpSpeed * 0.45) * nearW * nearW;
+            axC += txC * glide * 2.2 + cnx * nearW * 480;
+            ayC += Math.max(40, tyC * glide * 1.5);
+            defl = Math.min(1, defl + dt * 6.5 * nearW);
+            fSide = side;
+            agitLocal = Math.max(agitLocal, 0.75 * nearW);
+          } else if (!baseProtected && cd2 < draftR2 && curSp > 45) {
+            // zona exterior de corriente de aire (entre flowR y draftRadius = 85 px, nunca corta u < 0.14)
             const cd = Math.sqrt(cd2);
             const dw = 1 - (cd - solidR) / Math.max(1, draftR - solidR);
             const draftF = dw * dw * (0.35 + 0.65 * uNow);
             axC += cur.vx * 2.1 * draftF;
-            ayC += cur.vy * 0.45 * draftF;
+            ayC += cur.vy * 0.35 * draftF;
             agitLocal = Math.max(agitLocal, draftF * Math.min(1, curSp / 700));
           }
+          // barrido rápido (>= 220 px/s): solo partículas desprendidas por encima del barrido aceleran su extinción
+          if (fastSweepHit && !baseProtected && y > cur.y + solidR * 0.45) {
+            fastDetached = true;
+            axC += cur.vx * 0.65;
+            ayC += 210;
+          }
         }
+
+        // avance de vida + extinción rápida solo si queda desprendida por barrido veloz (85–120 ms)
+        life += dt * baseLifeRate * (0.92 + 0.24 * rnd[i]) * (fastDetached ? 3.5 : 1.0);
+        if (fastDetached) snuff[i] = Math.min(1, snuff[i] + dt * (8.5 + 3.5 * rnd[i]));
 
         vx = (vx + axC * dt) * aboutHoldDamp;
         vy = (vy + ayC * dt) * Math.exp(-3.0 * dt);
         x += vx * dt; y += vy * dt;
 
-        // 5) núcleo sólido impenetrable (solidRadius ~32 px): aplastamiento en techo + flujo envolvente (stagnation flow)
+        // 4) proyección estricta fuera del núcleo sólido impenetrable (solidRadius ~30 px) con deslizamiento ascendente
         if (cur.valid) {
           const cdx = x - cur.x, cdy = y - cur.y, cd2 = cdx * cdx + cdy * cdy;
           if (cd2 < solidR2) {
             const cd = Math.sqrt(cd2);
-            const cnx = cd > 1e-4 ? cdx / cd : (rnd[i] < 0.5 ? -1 : 1);
+            const cnx = cd > 1e-4 ? cdx / cd : (x >= cur.x ? 1 : -1);
             const cny = cd > 1e-4 ? cdy / cd : -1;
-            // proyecta estrictamente fuera del círculo sólido (ninguna partícula atraviesa el dedo/objeto)
             x = cur.x + cnx * (solidR + 0.8);
             y = cur.y + cny * (solidR + 0.8);
             const vn = vx * cnx + vy * cny;
             if (vn < 0) { vx -= cnx * vn; vy -= cny * vn; }
-            // al chocar contra la mitad inferior, redirige impulso tangencialmente bordeando la curvatura a izq/der
-            if (cny < 0.35) {
-              const side = (cnx + (rnd[i] - 0.5) * 0.14) >= 0 ? 1 : -1;
-              const txC = -cny * side, tyC = cnx * side;
-              const flowMag = Math.max(210, Math.abs(vn) * 1.15 + 135);
-              vx += txC * flowMag * 0.58 + cur.vx * 0.25;
-              vy += tyC * flowMag * 0.42;
-            } else {
-              vx += cur.vx * 0.30;
-            }
-            heat[i] = 0.88;
-            agitLocal = 1.0;
+            let side = fSide;
+            if (!side) side = centerAlign < 0.42 ? (curAxisX >= cur.x ? 1 : -1) : ((cnx + (rnd[i] - 0.5) * 0.14) >= 0 ? 1 : -1);
+            const txC = -cny * side, tyC = cnx * side;
+            const slip = Math.max(185, Math.abs(vn) * 1.1 + baseUpSpeed * 0.35);
+            vx += txC * slip * 0.52 + cur.vx * 0.22;
+            vy = Math.max(vy + Math.max(0, tyC) * slip * 0.45, baseUpSpeed * 0.55);
+            defl = 1.0; fSide = side;
+            heat[i] = 0.88; agitLocal = 1.0;
           }
         }
 
-        // límites seguros: anclada sobre SCROLL ↑ y jamás invade los textos laterales («Sobre mí» / «Contacto»)
+        // límites seguros horizontales (nunca invade «Sobre mí» ni «Contacto») y protección inferior sobre SCROLL ↑
         if (x < -aboutMaxX) { x = -aboutMaxX; vx = Math.abs(vx) * 0.2; }
         else if (x > aboutMaxX) { x = aboutMaxX; vx = -Math.abs(vx) * 0.2; }
-        if (y < flameBaseY - 2) { y = flameBaseY - 2; if (vy < 140) vy = 140 + 40 * rnd[i]; }
+        if (y < flameBaseY - 2) { y = flameBaseY - 2; if (vy < baseUpSpeed * 0.65) vy = baseUpSpeed * 0.65; }
+
+        // si completó la altura/vida o se extinguió → pasa a reserva (el emisor de caudal constante la relanzará sin olas)
+        if (life >= 1.0 || snuff[i] >= 1.0 || y >= flameTopY) {
+          flameAlive[i] = 0; flameLife[i] = 0; snuff[i] = 0; flameDeflect[i] = 0; flameSide[i] = 0;
+          continue;
+        }
 
         // coloración caótica cálido/fría conservada intacta
         const uPost = Math.max(0, Math.min(1, (y - flameBaseY) / flameH));
         const hwPost = candleHalfWidth(uPost, candleWScale);
         const distFrac = Math.min(1.25, Math.abs(x - spX) / Math.max(3, hwPost));
-        const agit = Math.min(1, Math.max(agitLocal, Math.min(1, Math.hypot(vx, vy) / 640) * 0.75, heat[i] * 0.8));
+        const agit = Math.min(1, Math.max(agitLocal, Math.min(1, Math.hypot(vx, vy) / 680) * 0.72, heat[i] * 0.8));
         evalCandleColor(x, y, uPost, distFrac, agit, t);
         ccr[i] = cdR; ccg[i] = cdG; ccb[i] = cdB;
 
         if (heat[i] > 0) heat[i] = Math.max(0, heat[i] - dt * 3.2);
-        flameLife[i] = life;
+        flameLife[i] = life; flameDeflect[i] = defl; flameSide[i] = fSide;
         px[i] = x; py[i] = y; vxA[i] = vx; vyA[i] = vy; phase[i] = 0;
         en[i] = Math.min(1, Math.max(heat[i], agit * 0.46) * (1 - snuff[i] * 0.65));
         continue;
-      } else if (snuff[i] > 0) {
-        snuff[i] = 0;
+      } else {
+        if (snuff[i] > 0) snuff[i] = 0;
+        if (!flameAlive[i]) flameAlive[i] = 1;
       }
 
       // 1) impulso del cursor o del círculo del «arito» (expansión radial/lateral tipo aro de humo + tope contenido)
@@ -2508,35 +2577,44 @@ export class ParticleSystem {
     const puffSpan = Math.max(0.2, C.smokeMaxSplatRadius - 1.0);
     const aboutSplat = S.mode === 1 && !S.ringActive && !S.isDetail && S.L > 2 && !this.gal.active;
     const flameBaseY = S.lineY - S.L, flameH = Math.max(10, 2 * S.L);
-    const snuff = this.snuff, flameLife = this.flameLife;
+    const snuff = this.snuff, flameLife = this.flameLife, flameAlive = this.flameAlive, flameDeflect = this.flameDeflect;
     const s3 = S.s3Progress !== undefined ? S.s3Progress : 1;
     const flickVivid = aboutSplat ? (1.0 + 0.55 * (1 - s3)) : 1.0;
 
     for (let i = 0; i < n; i++) {
+      if (aboutSplat && !flameAlive[i]) continue;
       // origen superior-izquierdo unificado con BG_FS y GRID_FS
       const gx = (px[i] + hW) / cs, gy = (hH - py[i]) / cs, cx = Math.floor(gx), cy = Math.floor(gy);
       const pf = S.ringActive && !S.isDetail && !this.gal.active ? puff[i] : 0;
       const e = this.en[i], r = this.cr[i], g = this.cg[i], b = this.cb[i];
-      let emW = emerge[i];
+      let emW = emerge[i], sharpTip = false;
       if (aboutSplat) {
         if (snuff[i] > 0) {
-          // extinción ultrarrápida (75–125 ms) en chispas tenues (. :) en la sombra térmica o desprendidas
           const rem = 1 - snuff[i];
           emW *= rem * rem;
+          sharpTip = snuff[i] > 0.25;
           if (emW < 0.01) continue;
         }
-        // desvanecimiento limpio al completar vida (life > 0.80 → 1.0) o en la punta superior (u > 0.84 → 1.0)
-        const lf = flameLife[i];
+        // degradado de densidad y afilado a 1 sola celda ASCII en el último tramo (u > 0.72 → 1.0)
         const uP = (py[i] - flameBaseY) / flameH;
-        const topMetric = lf > uP ? lf : uP;
-        if (topMetric >= 1.0) continue;
-        if (topMetric > 0.82) {
-          const ft = (1.0 - topMetric) / 0.18;
+        const lf = flameLife[i];
+        const topM = uP > lf ? uP : lf;
+        if (topM >= 1.0) continue;
+        if (topM > 0.72) {
+          const ft = (1.0 - topM) / 0.28;
           emW *= ft * ft * (3 - 2 * ft);
+          if (topM > 0.78) sharpTip = true;
           if (emW < 0.01) continue;
         }
+        if (flameDeflect[i] > 0.45 && snuff[i] > 0.15) sharpTip = true;
       }
-      if (pf <= 0.05) {
+      if (sharpTip) {
+        // punta en aguja de 1 sola celda ASCII (evita terminaciones gruesas o redondeadas)
+        if (cx >= 0 && cy >= 0 && cx < gw && cy < gh) {
+          const gi = cy * gw + cx;
+          Dm[gi] += emW; Dr[gi] += emW * r; Dg[gi] += emW * g; Db[gi] += emW * b; De[gi] += emW * e;
+        }
+      } else if (pf <= 0.05) {
         // estado cohesionado: splatRadius = 1.0 (huella compacta 3×3 nítida)
         let sum = 0, q = 0;
         for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++, q++) {
@@ -2638,11 +2716,11 @@ export class ParticleSystem {
         E = Math.min(1, E + flash * 0.85);
       }
       if (aboutSplat) {
-        // preserva el bulbo denso en la base y afina orgánicamente la punta; titileo lumínico más vivo arriba (s3 ≈ 0)
+        // preserva el bulbo lleno abajo y degrada suavemente la densidad en la punta (u > 0.72 → # % @ → x + = → ; : .)
         const uG = (cellWy - flameBaseY) / flameH;
-        if (uG > 0.78) {
-          let ft = (1.0 - uG) / 0.22; ft = ft < 0 ? 0 : ft > 1 ? 1 : ft;
-          L *= 0.18 + 0.82 * ft * ft * (3 - 2 * ft);
+        if (uG > 0.72) {
+          let ft = (1.0 - uG) / 0.28; ft = ft < 0 ? 0 : ft > 1 ? 1 : ft;
+          L *= 0.14 + 0.86 * ft * ft * (3 - 2 * ft);
         }
         if (flickVivid > 1.01) {
           const tf = t * (5.2 * flickVivid);

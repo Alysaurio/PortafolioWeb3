@@ -165,6 +165,7 @@ function start(projects, canvas, gl2) {
   const detailEl = $('#detail'), detailHint = $('#detail-hint');
   const previewEl = $('#preview-title'), ptTitle = previewEl.querySelector('.pt-title'), ptConcept = previewEl.querySelector('.pt-concept');
   const heroSub = $('#hero-sub'), scrollHint = $('#scroll-hint');
+  const aboutSec = $('#about'), aboutTextEl = $('#about .about-text');
   const hudTr = $('#hud-tr'), hudBl = $('#hud-bl');
   const railBtns = Array.from(document.querySelectorAll('#section-rail .rail-item'));
   let scrollHintLabel = 'SCROLL ↓', scrollHintFade = 1;
@@ -231,13 +232,19 @@ function start(projects, canvas, gl2) {
 
   let aboutBaseY = -260, aboutFullH = 480;
   function updateAboutBounds() {
-    // anclaje preciso justo sobre SCROLL ↑ (scrollRect.top - 18, respaldo seguro H - 82 px)
+    // base anclada justo sobre SCROLL ↑ (scrollRect.top - 18, respaldo H - 82 px)
     const rect = scrollHint ? scrollHint.getBoundingClientRect() : null;
     const baseCss = (rect && rect.height > 1 && rect.top > 40) ? Math.min(H - 82, rect.top - 18) : (H - 82);
-    const topCss = H * 0.11;
+    // cúspide máxima alineada con la primera línea del párrafo principal de «Sobre mí» (respaldo H * 0.22)
+    let topCss = H * 0.22;
+    if (aboutSec && aboutTextEl) {
+      const sR = aboutSec.getBoundingClientRect(), pR = aboutTextEl.getBoundingClientRect();
+      const relTop = pR.top - sR.top;
+      if (pR.height > 4 && relTop > 24 && relTop < baseCss - 120) topCss = relTop;
+    }
     aboutBaseY = H * 0.5 - baseCss;
     const flameTopY = H * 0.5 - topCss;
-    aboutFullH = Math.max(180, flameTopY - aboutBaseY);
+    aboutFullH = Math.max(160, flameTopY - aboutBaseY);
   }
 
   function resize() {
